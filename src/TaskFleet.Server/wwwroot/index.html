@@ -93,7 +93,7 @@
 
 <form class="login" id="login" hidden>
   <h1>TaskFleet</h1>
-  <p>Enter the API key from the server's appsettings.json.</p>
+  <p>Enter the dashboard key from the server's appsettings.json.</p>
   <input type="password" id="key" autocomplete="current-password" aria-label="API key" required>
   <button type="submit">Open dashboard</button>
   <div class="error" id="loginError" role="alert"></div>
@@ -128,7 +128,6 @@
 <script>
 (() => {
   const REFRESH_MS = 30000;
-  const OFFLINE_AFTER_MS = 15 * 60 * 1000;
   const HEALTH_ORDER = ['failing', 'running', 'never_run', 'ok', 'disabled'];
   const LABELS = {
     failing: 'Failing', running: 'Running', never_run: 'Never run', ok: 'OK', disabled: 'Disabled',
@@ -213,7 +212,7 @@
     }).join('');
 
     $('servers').innerHTML = state.servers.map(s => {
-      const offline = !s.lastSeenUtc || Date.now() - new Date(s.lastSeenUtc).getTime() > OFFLINE_AFTER_MS;
+      const offline = s.quiet;
       return `<button type="button" class="server${state.server === s.name ? ' active' : ''}" data-server="${esc(s.name)}"
         aria-pressed="${state.server === s.name}" title="Agent ${esc(s.agentVersion ?? 'unknown')}, last seen ${esc(local(s.lastSeenUtc))}">
         <span class="dot${offline ? ' offline' : ''}"></span>${esc(s.name)}
@@ -249,6 +248,7 @@
 
   async function openTask(id, silent) {
     state.openId = id;
+    history.replaceState(null, '', '#task=' + id);
     const drawer = $('drawer');
     let d;
     try { d = await api('tasks/' + id); }
@@ -288,7 +288,10 @@
     if (!silent) $('close').focus();
   }
 
-  function closeDrawer() { state.openId = null; $('drawer').classList.remove('open'); }
+  function closeDrawer() {
+    state.openId = null; $('drawer').classList.remove('open');
+    history.replaceState(null, '', location.pathname + location.search);
+  }
 
   $('login').addEventListener('submit', e => {
     e.preventDefault();
@@ -314,6 +317,10 @@
     const row = e.target.closest('tr.task'); if (row) openTask(Number(row.dataset.id));
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+
+  // #task=<id> opens that task on load, so a link in an alert lands on the right panel.
+  const linked = location.hash.match(/^#task=(\d+)$/);
+  if (linked) state.openId = Number(linked[1]);
 
   if (state.key) load(); else showLogin();
   setInterval(() => { if (state.key && !$('app').hidden) load(); }, REFRESH_MS);

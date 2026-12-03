@@ -58,7 +58,7 @@ api.MapPost("/ingest/events", (EventBatch batch, Db db) =>
     return Results.Ok(new { accepted = db.SaveEvents(batch) });
 });
 
-api.MapGet("/servers", (Db db) => db.GetServers());
+api.MapGet("/servers", (Db db) => db.GetServers(TimeSpan.FromMinutes(Math.Max(1, settings.QuietAfterMinutes))));
 api.MapGet("/tasks", (Db db) => db.GetTasks());
 api.MapGet("/tasks/{id:long}", (long id, Db db) =>
     db.GetTask(id) is { } detail ? Results.Ok(detail) : Results.NotFound());

@@ -16,6 +16,9 @@ public sealed class ServerSettings
 
     /// <summary>How long run history is kept.</summary>
     public int RetentionDays { get; set; } = 90;
+
+    /// <summary>An agent silent for longer than this is quiet. Keep it above the agents' inventory interval.</summary>
+    public int QuietAfterMinutes { get; set; } = 15;
 }
 
 public sealed record ServerInfo(
@@ -24,7 +27,8 @@ public sealed record ServerInfo(
     string? AgentVersion,
     DateTime? LastSeenUtc,
     bool HistoryEnabled,
-    int TaskCount);
+    int TaskCount,
+    bool Quiet);
 
 public sealed record TaskRow(
     long Id,

@@ -263,8 +263,9 @@ public sealed class Db
 
     // ---- reads ----
 
-    public List<ServerInfo> GetServers()
+    public List<ServerInfo> GetServers(TimeSpan quietAfter)
     {
+        var cutoff = DateTime.UtcNow - quietAfter;
         using var con = Open();
         using var cmd = Command(con, null, """
             SELECT s.id, s.name, s.agent_version, s.last_seen_utc, s.history_enabled,
@@ -274,8 +275,11 @@ public sealed class Db
         using var r = cmd.ExecuteReader();
         var list = new List<ServerInfo>();
         while (r.Read())
-            list.Add(new ServerInfo(r.GetInt64(0), r.GetString(1), Text(r, 2), Date(r, 3),
-                r.GetInt64(4) != 0, (int)r.GetInt64(5)));
+        {
+            var lastSeen = Date(r, 3);
+            list.Add(new ServerInfo(r.GetInt64(0), r.GetString(1), Text(r, 2), lastSeen,
+                r.GetInt64(4) != 0, (int)r.GetInt64(5), lastSeen is null || lastSeen < cutoff));
+        }
         return list;
     }
 

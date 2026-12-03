@@ -53,6 +53,8 @@ SV=$(get servers)
 chk "server listed"           "$(echo "$SV" | jq -r '.[0].name')" WIN-SMOKE01
 chk "server task count"       "$(echo "$SV" | jq '.[0].taskCount')" 1
 chk "server history flag"     "$(echo "$SV" | jq '.[0].historyEnabled')" true
+chk "server not quiet"        "$(echo "$SV" | jq '.[0].quiet')" false
+chk "dashboard opens a task from the url" "$(curl -s $BASE/ | grep -c '#task=' | awk '{print ($1>=1)?"yes":"no"}')" yes
 
 # --- unreadable definition vs no trigger ---
 INV2='{"server":"WIN-SMOKE02","agentVersion":"0.1.0","sentUtc":"2026-12-02T22:00:00Z","historyLogEnabled":true,"tasks":[{"path":"\\Ops\\LockedDown","name":"LockedDown","enabled":true,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":null,"lastRunUtc":null,"lastResult":null,"nextRunUtc":null,"missedRuns":0,"definitionXml":null},{"path":"\\Ops\\ManualOnly","name":"ManualOnly","enabled":true,"state":"Ready","runAs":"SYSTEM","author":"ops","actions":"C:\\Jobs\\manual.exe","triggers":"","lastRunUtc":null,"lastResult":null,"nextRunUtc":null,"missedRuns":0,"definitionXml":"<Task/>"}]}'
