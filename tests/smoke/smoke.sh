@@ -3,7 +3,7 @@
 # at your own. Every check prints PASS or FAIL and the script exits 1 if anything failed.
 set -u
 BASE=${BASE:-http://127.0.0.1:5080}
-KEY=${KEY:?set KEY to the server's API key}
+KEY=${KEY:?set KEY to the API key of the server}
 J='Content-Type: application/json'
 pass=0; fail=0
 
