@@ -23,11 +23,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+function Fail($message) { Write-Host $message -ForegroundColor Red; exit 1 }
 $name = 'TaskFleet Server'
 
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Run this from an elevated PowerShell.'
+    Fail 'Run this from an elevated PowerShell.'
 }
 
 function Remove-Installed {
@@ -53,7 +54,7 @@ if ($Uninstall) {
 # Everything that can go wrong is checked before the running service is touched.
 $source = $PSScriptRoot
 if (-not (Test-Path (Join-Path $source 'TaskFleet.Server.exe'))) {
-    throw 'TaskFleet.Server.exe is not next to this script. Run it from the published server folder.'
+    Fail 'TaskFleet.Server.exe is not next to this script. Run it from the published server folder.'
 }
 
 $installedSettings = Join-Path $InstallDir 'appsettings.json'
@@ -88,10 +89,10 @@ if (-not (Get-Key 'IngestKey') -and -not (Get-Key 'DashboardKey') -and -not (Get
 # The same rules the server applies when it starts.
 foreach ($field in 'IngestKey', 'DashboardKey', 'ApiKey') {
     $v = Get-Key $field
-    if ($v -and $v.Length -lt 16) { throw "TaskFleet:$field must be at least 16 characters." }
+    if ($v -and $v.Length -lt 16) { Fail "TaskFleet:$field must be at least 16 characters." }
 }
-if (-not (Get-Key 'IngestKey') -and -not (Get-Key 'ApiKey')) { throw 'Agents need a key. Pass -IngestKey, or -ApiKey for one key that does both.' }
-if (-not (Get-Key 'DashboardKey') -and -not (Get-Key 'ApiKey')) { throw 'The dashboard needs a key. Pass -DashboardKey, or -ApiKey for one key that does both.' }
+if (-not (Get-Key 'IngestKey') -and -not (Get-Key 'ApiKey')) { Fail 'Agents need a key. Pass -IngestKey, or -ApiKey for one key that does both.' }
+if (-not (Get-Key 'DashboardKey') -and -not (Get-Key 'ApiKey')) { Fail 'The dashboard needs a key. Pass -DashboardKey, or -ApiKey for one key that does both.' }
 
 $port = ([Uri]($settings.Urls -replace '\*', 'localhost')).Port
 

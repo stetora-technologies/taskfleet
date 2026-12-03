@@ -19,11 +19,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+function Fail($message) { Write-Host $message -ForegroundColor Red; exit 1 }
 $name = 'TaskFleet Agent'
 
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Run this from an elevated PowerShell.'
+    Fail 'Run this from an elevated PowerShell.'
 }
 
 function Remove-Installed {
@@ -48,7 +49,7 @@ if ($Uninstall) {
 # Everything that can go wrong is checked before the running service is touched.
 $source = $PSScriptRoot
 if (-not (Test-Path (Join-Path $source 'TaskFleet.Agent.exe'))) {
-    throw 'TaskFleet.Agent.exe is not next to this script. Run it from the published agent folder.'
+    Fail 'TaskFleet.Agent.exe is not next to this script. Run it from the published agent folder.'
 }
 
 $installedSettings = Join-Path $InstallDir 'appsettings.json'
@@ -60,7 +61,7 @@ if ($ApiKey) { $settings.Agent.ApiKey = $ApiKey }
 if ($ServerName) { $settings.Agent.ServerName = $ServerName }
 
 if (-not $settings.Agent.ApiKey -or -not $settings.Agent.ServerUrl -or $settings.Agent.ServerUrl -eq 'http://taskfleet-server:5080') {
-    throw 'ServerUrl and ApiKey are required on a first install, for example: .\install-agent.ps1 -ServerUrl http://taskfleet:5080 -ApiKey <key>'
+    Fail 'ServerUrl and ApiKey are required on a first install, for example: .\install-agent.ps1 -ServerUrl http://taskfleet:5080 -ApiKey <key>'
 }
 
 # Now the install itself.
