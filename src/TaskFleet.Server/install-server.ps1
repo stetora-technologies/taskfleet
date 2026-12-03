@@ -1,18 +1,23 @@
 <#
-Installs the TaskFleet server as a Windows service, or removes it again.
+Installs the TaskFleet server as a Windows service, upgrades an existing install, or removes it.
 
 Run from an elevated PowerShell in the folder that holds TaskFleet.Server.exe:
 
-    .\install-server.ps1                  # makes a key and prints it
-    .\install-server.ps1 -ApiKey <key>    # uses yours
+    .\install-server.ps1                                   # first install: makes both keys and prints them
+    .\install-server.ps1 -IngestKey <key> -DashboardKey <key>
+    .\install-server.ps1 -ApiKey <key>                     # one key for agents and people
+    .\install-server.ps1                                   # on an existing install: upgrade, settings kept
     .\install-server.ps1 -Uninstall
 
-The files are copied to C:\Program Files\TaskFleet\Server unless -InstallDir says otherwise.
-The database is the data folder next to the exe. An uninstall leaves it alone.
+Files go to C:\Program Files\TaskFleet\Server unless -InstallDir says otherwise. An appsettings.json
+already there is kept; only the values you pass change. The database is the data folder next to
+the exe. An uninstall leaves both alone.
 #>
 param(
+    [string]$IngestKey,
+    [string]$DashboardKey,
     [string]$ApiKey,
-    [int]$Port = 5080,
+    [int]$Port,
     [string]$InstallDir = (Join-Path $env:ProgramFiles 'TaskFleet\Server'),
     [switch]$Uninstall
 )
@@ -25,17 +30,19 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this from an elevated PowerShell.'
 }
 
-# A re-install starts from a clean service entry and firewall rule.
-$existing = Get-Service $name -ErrorAction SilentlyContinue
-if ($existing) {
-    if ($existing.Status -ne 'Stopped') { Stop-Service $name }
-    sc.exe delete $name | Out-Null
-    Start-Sleep -Seconds 2
+function Remove-Installed {
+    $existing = Get-Service $name -ErrorAction SilentlyContinue
+    if ($existing) {
+        if ($existing.Status -ne 'Stopped') { Stop-Service $name }
+        sc.exe delete $name | Out-Null
+        Start-Sleep -Seconds 2
+    }
+    Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    return [bool]$existing
 }
-Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
 if ($Uninstall) {
-    if ($existing) {
+    if (Remove-Installed) {
         Write-Host "Removed the '$name' service and its firewall rule. The files and the database in $InstallDir were left in place."
     } else {
         Write-Host "The '$name' service was not installed."
@@ -43,33 +50,60 @@ if ($Uninstall) {
     return
 }
 
-$generated = $false
-if (-not $ApiKey) {
-    $bytes = New-Object byte[] 32
-    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $ApiKey = [Convert]::ToBase64String($bytes)
-    $generated = $true
-}
-if ($ApiKey.Trim().Length -lt 16) {
-    throw 'The key must be at least 16 characters. Leave -ApiKey out to have one made.'
-}
-
+# Everything that can go wrong is checked before the running service is touched.
 $source = $PSScriptRoot
 if (-not (Test-Path (Join-Path $source 'TaskFleet.Server.exe'))) {
     throw 'TaskFleet.Server.exe is not next to this script. Run it from the published server folder.'
 }
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-if ((Resolve-Path $InstallDir).Path -ne (Resolve-Path $source).Path) {
-    Copy-Item -Path (Join-Path $source '*') -Destination $InstallDir -Recurse -Force
+
+$installedSettings = Join-Path $InstallDir 'appsettings.json'
+$settingsFrom = if (Test-Path $installedSettings) { $installedSettings } else { Join-Path $source 'appsettings.json' }
+$settings = Get-Content $settingsFrom -Raw | ConvertFrom-Json
+
+function Set-Key($field, $value) {
+    if ($value) { $settings.TaskFleet | Add-Member -NotePropertyName $field -NotePropertyValue $value -Force }
+}
+function Get-Key($field) {
+    $p = $settings.TaskFleet.PSObject.Properties[$field]
+    if ($p -and $p.Value) { "$($p.Value)".Trim() } else { '' }
+}
+function New-Key {
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    [Convert]::ToBase64String($bytes)
 }
 
-$settingsPath = Join-Path $InstallDir 'appsettings.json'
-$settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
-$settings.TaskFleet.ApiKey = $ApiKey
-$settings.Urls = "http://*:$Port"
-$settings | ConvertTo-Json -Depth 5 | Set-Content $settingsPath -Encoding UTF8
+Set-Key 'IngestKey' $IngestKey
+Set-Key 'DashboardKey' $DashboardKey
+Set-Key 'ApiKey' $ApiKey
+if ($Port) { $settings.Urls = "http://*:$Port" }
 
-New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow | Out-Null
+$generated = $false
+if (-not (Get-Key 'IngestKey') -and -not (Get-Key 'DashboardKey') -and -not (Get-Key 'ApiKey')) {
+    Set-Key 'IngestKey' (New-Key)
+    Set-Key 'DashboardKey' (New-Key)
+    $generated = $true
+}
+
+# The same rules the server applies when it starts.
+foreach ($field in 'IngestKey', 'DashboardKey', 'ApiKey') {
+    $v = Get-Key $field
+    if ($v -and $v.Length -lt 16) { throw "TaskFleet:$field must be at least 16 characters." }
+}
+if (-not (Get-Key 'IngestKey') -and -not (Get-Key 'ApiKey')) { throw 'Agents need a key. Pass -IngestKey, or -ApiKey for one key that does both.' }
+if (-not (Get-Key 'DashboardKey') -and -not (Get-Key 'ApiKey')) { throw 'The dashboard needs a key. Pass -DashboardKey, or -ApiKey for one key that does both.' }
+
+$port = ([Uri]($settings.Urls -replace '\*', 'localhost')).Port
+
+# Now the install itself.
+Remove-Installed | Out-Null
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+if ((Resolve-Path $InstallDir).Path -ne (Resolve-Path $source).Path) {
+    Get-ChildItem $source -Exclude 'appsettings.json' | Copy-Item -Destination $InstallDir -Recurse -Force
+}
+$settings | ConvertTo-Json -Depth 5 | Set-Content $installedSettings -Encoding UTF8
+
+New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow | Out-Null
 
 $exe = Join-Path $InstallDir 'TaskFleet.Server.exe'
 New-Service -Name $name -DisplayName $name -BinaryPathName "`"$exe`"" -StartupType Automatic `
@@ -78,10 +112,14 @@ sc.exe failure $name reset= 86400 actions= restart/60000/restart/60000/restart/6
 Start-Service $name
 
 Write-Host "Installed and started '$name' from $InstallDir."
-Write-Host "Dashboard: http://$($env:COMPUTERNAME):$Port"
+Write-Host "Dashboard: http://$($env:COMPUTERNAME):$port"
 if ($generated) {
-    Write-Host 'API key. Agents and the dashboard both use it; keep it somewhere safe:'
-    Write-Host "  $ApiKey"
+    Write-Host 'Keys. Agents use the ingest key, people use the dashboard key. Keep them somewhere safe:'
+    Write-Host "  IngestKey:    $(Get-Key 'IngestKey')"
+    Write-Host "  DashboardKey: $(Get-Key 'DashboardKey')"
+}
+if (Get-Key 'ApiKey') {
+    Write-Host 'ApiKey is set, so that one key still works for both agents and the dashboard. Remove it once every agent has its own key.'
 }
 Write-Host "The service runs as LocalSystem. A plain local account with write access to $InstallDir\data is enough if you prefer."
 Write-Host 'Put HTTPS in front of it before agents reach it across a network you do not control.'

@@ -85,5 +85,21 @@ chk "p3 A still there"                   "$(names WIN-SMOKE03)" '["A"]'
 chk "p4 null task list is 400"           "$(post ingest/inventory "$P4" | tail -1)" 400
 chk "p5 null event list is 400"          "$(post ingest/events "$P5" | tail -1)" 400
 
+# --- key roles ---
+INGEST_KEY=${INGEST_KEY:-}; DASHBOARD_KEY=${DASHBOARD_KEY:-}
+if [ -n "$INGEST_KEY" ] && [ -n "$DASHBOARD_KEY" ]; then
+  OK_INV='{"server":"WIN-SMOKE04","agentVersion":"0.2.0","sentUtc":"2026-12-03T10:00:00Z","historyLogEnabled":false,"tasks":[]}'
+  chk "k1 ingest key cannot read"        "$(code -H "X-Api-Key: $INGEST_KEY" $BASE/api/servers)" 401
+  chk "k2 dashboard key cannot ingest"   "$(code -X POST -H "X-Api-Key: $DASHBOARD_KEY" -H "$J" -d "$OK_INV" $BASE/api/ingest/inventory)" 401
+  chk "k2 and nothing was applied"       "$(get servers | jq '[.[] | select(.name=="WIN-SMOKE04")] | length')" 0
+  chk "k3 ingest key can ingest"         "$(code -X POST -H "X-Api-Key: $INGEST_KEY" -H "$J" -d "$OK_INV" $BASE/api/ingest/inventory)" 200
+  chk "k3 dashboard key can read"        "$(code -H "X-Api-Key: $DASHBOARD_KEY" $BASE/api/servers)" 200
+  chk "k4 legacy key still reads"        "$(code -H "X-Api-Key: $KEY" $BASE/api/servers)" 200
+  chk "k4 legacy key still ingests"      "$(code -X POST -H "X-Api-Key: $KEY" -H "$J" -d "$OK_INV" $BASE/api/ingest/inventory)" 200
+  chk "k5 trailing space in header"      "$(code -H "X-Api-Key: $DASHBOARD_KEY " $BASE/api/servers)" 200
+  chk "k6 bad json without key is 401"   "$(code -X POST -H "$J" -d '{not json' $BASE/api/ingest/events)" 401
+  chk "k6 bad json with key is 400"      "$(code -X POST -H "X-Api-Key: $INGEST_KEY" -H "$J" -d '{not json' $BASE/api/ingest/events)" 400
+fi
+
 echo "SUMMARY: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

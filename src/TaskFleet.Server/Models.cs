@@ -2,7 +2,13 @@ namespace TaskFleet.Server;
 
 public sealed class ServerSettings
 {
-    /// <summary>Shared secret for agents and the dashboard. Required, at least 16 characters.</summary>
+    /// <summary>Key agents send. At least 16 characters.</summary>
+    public string IngestKey { get; set; } = "";
+
+    /// <summary>Key people type into the dashboard. At least 16 characters.</summary>
+    public string DashboardKey { get; set; } = "";
+
+    /// <summary>The single key from v0.1. Still accepted for both roles so old installs keep working.</summary>
     public string ApiKey { get; set; } = "";
 
     /// <summary>Relative paths are resolved against the folder the exe is in.</summary>

@@ -43,7 +43,7 @@ The server also runs on Linux; change `-r win-x64` to `-r linux-x64`.
 ## Set up the server
 
 The short way: copy `publish/server` to the machine and run `.\install-server.ps1` from an
-elevated PowerShell. It makes a key, opens the port, installs the service and prints the
+elevated PowerShell. It makes both keys, opens the port, installs the service and prints the
 dashboard address. `-Uninstall` takes it out again. By hand:
 
 1. Generate a key:
@@ -54,8 +54,9 @@ dashboard address. `-Uninstall` takes it out again. By hand:
    [Convert]::ToBase64String($b)
    ```
 
-2. Put it in `publish/server/appsettings.json` under `TaskFleet:ApiKey`. The server refuses to
-   start without one.
+2. Put it in `publish/server/appsettings.json` under `TaskFleet:IngestKey` for agents and
+   `TaskFleet:DashboardKey` for people, or under `TaskFleet:ApiKey` to use one key for both. The
+   server refuses to start without a key for each role.
 3. Run `TaskFleet.Server.exe`, then open `http://<server>:5080` and enter the key.
 
 To run it as a service:
@@ -70,11 +71,11 @@ The database is `data\taskfleet.db` next to the exe. Back up that one file.
 ## Set up an agent
 
 The short way: copy `publish/agent` to the server and run
-`.\install-agent.ps1 -ServerUrl http://<server>:5080 -ApiKey <key>` from an elevated PowerShell.
+`.\install-agent.ps1 -ServerUrl http://<server>:5080 -ApiKey <ingest key>` from an elevated PowerShell.
 `-Uninstall` takes it out again. By hand:
 
 1. Copy `publish/agent` to the server, for example `C:\Program Files\TaskFleet\Agent`.
-2. In its `appsettings.json` set `Agent:ServerUrl` and `Agent:ApiKey`.
+2. In its `appsettings.json` set `Agent:ServerUrl` and `Agent:ApiKey` (the server's ingest key).
 3. Install it:
 
    ```powershell
@@ -112,8 +113,11 @@ still get the task list and last result, but no run history, and the dashboard s
 behind IIS or another reverse proxy with a certificate, or give Kestrel a certificate, before
 agents talk to it across a network you do not control.
 
-**One key for everything.** Agents and dashboard users share the key in this slice. Anyone with
-it can read every task definition. Per-user sign-in comes with the alerts work.
+**Two keys.** Agents send the ingest key; people type the dashboard key. Anyone with the
+dashboard key can read every task definition, so treat it like a password. The single `ApiKey`
+from v0.1 still works for both until you remove it, which is how an existing install upgrades
+without touching the agents: upgrade the server, give new agents the ingest key, then drop
+`ApiKey` once the old ones are moved over.
 
 **Nothing is buffered on the agent.** If the server is down, events stay in the Windows log and
 are shipped from the saved position when it returns. The server ignores events it already has,

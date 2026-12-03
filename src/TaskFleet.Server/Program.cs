@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using TaskFleet.Server;
 using TaskFleet.Shared;
 
@@ -13,10 +11,8 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 builder.Services.AddWindowsService(o => o.ServiceName = "TaskFleet Server");
 
 var settings = builder.Configuration.GetSection("TaskFleet").Get<ServerSettings>() ?? new ServerSettings();
-if (settings.ApiKey.Trim().Length < 16)
-    throw new InvalidOperationException(
-        "Set TaskFleet:ApiKey in appsettings.json to a random string of at least 16 characters. " +
-        "Agents and the dashboard use it to authenticate.");
+if (ApiKeys.Problem(settings) is { } problem)
+    throw new InvalidOperationException(problem + " Agents and the dashboard use these keys to authenticate.");
 
 var dbPath = Path.IsPathRooted(settings.DatabasePath)
     ? settings.DatabasePath
@@ -31,15 +27,21 @@ var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-// Every API call, from agents and from the dashboard, must carry the key.
-var expectedKey = Encoding.UTF8.GetBytes(settings.ApiKey.Trim());
-var api = app.MapGroup("/api").AddEndpointFilter(async (context, next) =>
+// Every call under /api carries a key. Checked here, before routing reads any body, so a bad
+// key never costs a parse and an unauthenticated caller learns nothing about the payload.
+var keys = new ApiKeys(settings);
+app.Use(async (context, next) =>
 {
-    var supplied = Encoding.UTF8.GetBytes(context.HttpContext.Request.Headers[Wire.ApiKeyHeader].ToString());
-    return CryptographicOperations.FixedTimeEquals(supplied, expectedKey)
-        ? await next(context)
-        : Results.Unauthorized();
+    if (context.Request.Path.StartsWithSegments("/api") &&
+        !keys.Allows(ApiKeys.RoleFor(context.Request.Path), context.Request.Headers[Wire.ApiKeyHeader]))
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return;
+    }
+    await next(context);
 });
+
+var api = app.MapGroup("/api");
 
 api.MapPost("/ingest/inventory", (InventoryReport report, Db db) =>
 {
