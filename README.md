@@ -1,0 +1,158 @@
+# TaskFleet
+
+One dashboard for every Windows scheduled task on every server. Working name; rename freely.
+
+Windows Task Scheduler stays the engine. A small agent on each server reads the tasks and their
+run events and reports them to a self-hosted server. Nothing about the existing tasks changes.
+
+## What this first slice does
+
+- Lists every task on every server in one searchable page, worst first.
+- Builds real run history: start, duration, result, exit code.
+- Marks a task as failing when the program exits non-zero, even though Task Scheduler calls
+  that run "completed".
+- Catches failures that leave "last run result" untouched: logon failures after a password
+  change, missed starts, runs stopped on their time limit.
+- Shows which agents have gone quiet.
+
+Not built yet: alerts, captured program output, git export of task definitions, user accounts.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/TaskFleet.Agent` | Windows service that runs on each monitored server |
+| `src/TaskFleet.Server` | Web API, SQLite storage and the dashboard page |
+| `src/TaskFleet.Shared` | Wire format, plus the logic that turns events into runs |
+| `tests/TaskFleet.Tests` | Checks for that logic: `dotnet run --project tests/TaskFleet.Tests` |
+
+## Build
+
+Skip this if you only want to run it: every `v*` tag gets zips of the server and the agent on the
+Releases page. To build yourself you need the .NET 10 SDK.
+
+```powershell
+dotnet publish src/TaskFleet.Server -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish/server
+dotnet publish src/TaskFleet.Agent  -c Release --self-contained -p:PublishSingleFile=true -o publish/agent
+```
+
+Both outputs are self-contained, so the target machines do not need .NET installed.
+The server also runs on Linux; change `-r win-x64` to `-r linux-x64`.
+
+## Set up the server
+
+The short way: copy `publish/server` to the machine and run `.\install-server.ps1` from an
+elevated PowerShell. It makes a key, opens the port, installs the service and prints the
+dashboard address. `-Uninstall` takes it out again. By hand:
+
+1. Generate a key:
+
+   ```powershell
+   $b = New-Object byte[] 32
+   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+   [Convert]::ToBase64String($b)
+   ```
+
+2. Put it in `publish/server/appsettings.json` under `TaskFleet:ApiKey`. The server refuses to
+   start without one.
+3. Run `TaskFleet.Server.exe`, then open `http://<server>:5080` and enter the key.
+
+To run it as a service:
+
+```powershell
+sc.exe create "TaskFleet Server" binPath= "C:\TaskFleet\Server\TaskFleet.Server.exe" start= auto
+sc.exe start "TaskFleet Server"
+```
+
+The database is `data\taskfleet.db` next to the exe. Back up that one file.
+
+## Set up an agent
+
+The short way: copy `publish/agent` to the server and run
+`.\install-agent.ps1 -ServerUrl http://<server>:5080 -ApiKey <key>` from an elevated PowerShell.
+`-Uninstall` takes it out again. By hand:
+
+1. Copy `publish/agent` to the server, for example `C:\Program Files\TaskFleet\Agent`.
+2. In its `appsettings.json` set `Agent:ServerUrl` and `Agent:ApiKey`.
+3. Install it:
+
+   ```powershell
+   sc.exe create "TaskFleet Agent" binPath= "C:\Program Files\TaskFleet\Agent\TaskFleet.Agent.exe" start= auto
+   sc.exe failure "TaskFleet Agent" reset= 86400 actions= restart/60000/restart/60000/restart/60000
+   sc.exe start "TaskFleet Agent"
+   ```
+
+The service runs as LocalSystem, which it needs to see every task and read the task log.
+The server appears in the dashboard within a minute. To try it without installing, run the exe
+from an elevated prompt.
+
+### Agent settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ServerUrl` | none | Address of the TaskFleet server |
+| `ApiKey` | none | Same key as the server |
+| `ServerName` | machine name | Name shown in the dashboard |
+| `InventoryIntervalSeconds` | 300 | How often the full task list is sent |
+| `EventPollSeconds` | 15 | How often new run events are shipped |
+| `IncludeMicrosoftTasks` | false | Include the built-in tasks under `\Microsoft\` |
+| `EnableHistoryLog` | true | Switch on task history if it is off (see below) |
+| `SendDefinitionXml` | true | Send each task's XML, which includes its command line |
+
+## Things to know
+
+**Task history is off by default on Windows Server.** Run events come from the
+`Microsoft-Windows-TaskScheduler/Operational` log, which Windows ships disabled. The agent
+switches it on at startup unless `EnableHistoryLog` is false. That is a change to the monitored
+machine, the same one as clicking "Enable All Tasks History" in Task Scheduler. With it off you
+still get the task list and last result, but no run history, and the dashboard says so.
+
+**Use HTTPS outside a lab.** The key travels in a header on every request. Put the server
+behind IIS or another reverse proxy with a certificate, or give Kestrel a certificate, before
+agents talk to it across a network you do not control.
+
+**One key for everything.** Agents and dashboard users share the key in this slice. Anyone with
+it can read every task definition. Per-user sign-in comes with the alerts work.
+
+**Nothing is buffered on the agent.** If the server is down, events stay in the Windows log and
+are shipped from the saved position when it returns. The server ignores events it already has,
+so a re-send is harmless. The Windows log is a ring buffer; a long outage on a very busy server
+can lose the oldest events. Raising that log's maximum size fixes it.
+
+## How runs are built
+
+The agent ships raw events and the server assembles them, so the logic can change without
+redeploying agents. `RunReducer` in `TaskFleet.Shared` holds the rules:
+
+| Event | Meaning | Effect on the run |
+|---|---|---|
+| 100, 200 | Task or action started | Run is running |
+| 201 | Action finished with an exit code | Non-zero marks the run failed |
+| 102 | Task completed | Success if nothing failed before it |
+| 101, 103, 202, 203 | Task or action failed to start, or failed | Failed |
+| 104 | Logon failure | Failed |
+| 111 | Stopped by a user | Stopped |
+| 329 | Stopped on its time limit | Timed out |
+| 153 | Missed its scheduled start | Missed |
+| 322 | Launch refused, previous run still going | Skipped |
+
+The first problem on a run sticks: later events never turn a failed run back into a success.
+
+## Status of this code
+
+Early. One server and one agent have run together, on one Windows machine, for one evening.
+
+Checked: the run-building rules and the schedule wording (60 checks in `tests`), the server's
+API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
+on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
+and the dashboard showed one real failure that Task Scheduler itself reported as "completed".
+The install scripts have been run once each.
+
+Not yet checked:
+
+- More than one agent at a time, and servers with thousands of tasks or a very busy task log.
+- Logon-failure and missed-start events (104 and 153) on a real server. The rules for them are
+  in `RunReducer`, but no such event has come through yet.
+- Windows Server editions. The one machine so far was a desktop Windows VM.
+- Non-English Windows. The schedule text is built from each trigger's fields rather than the
+  system's wording, which should make it read the same everywhere, but nobody has looked.

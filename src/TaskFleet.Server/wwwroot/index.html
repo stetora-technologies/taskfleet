@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TaskFleet</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --line: #dfe3e8; --text: #1b1f24; --muted: #647081;
+    --accent: #2f5fd0; --row-hover: #eef2f8;
+    --bad: #c62828; --bad-bg: #fdecea; --good: #1f7a3d; --good-bg: #e7f5ec;
+    --run: #1c5fb8; --run-bg: #e6effb; --off: #6b7480; --off-bg: #eceef1; --warn: #94600a; --warn-bg: #fdf3dc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171b; --panel: #1c2026; --line: #2d333b; --text: #e4e8ee; --muted: #8e99a8;
+      --accent: #7da2f5; --row-hover: #232a33;
+      --bad: #ff8a80; --bad-bg: #3a1d1b; --good: #7fd49a; --good-bg: #17301f;
+      --run: #8bb8f5; --run-bg: #172a43; --off: #9aa3ae; --off-bg: #2a2f36; --warn: #f0c36a; --warn-bg: #3a2e12;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px 20px;
+           background: var(--panel); border-bottom: 1px solid var(--line); }
+  h1 { font-size: 17px; margin: 0; letter-spacing: .01em; }
+  .counts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .count { border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; background: none;
+           color: inherit; font: inherit; cursor: pointer; }
+  .count b { font-variant-numeric: tabular-nums; margin-right: 5px; }
+  .count.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .updated { margin-left: auto; color: var(--muted); font-size: 12px; }
+  main { padding: 16px 20px 40px; }
+  .servers { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .server { display: flex; align-items: center; gap: 7px; padding: 4px 10px; border: 1px solid var(--line);
+            border-radius: 6px; background: var(--panel); font-size: 13px; cursor: pointer; color: inherit; font-family: inherit; }
+  .server.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
+  .dot.offline { background: var(--bad); }
+  .server small { color: var(--muted); }
+  .server .flag { color: var(--warn); }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  input[type=search], input[type=password] { font: inherit; color: inherit; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; width: min(460px, 100%); }
+  input:focus-visible, button:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tablewrap { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 9px 12px;
+       border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr.task { cursor: pointer; }
+  tbody tr.task:hover { background: var(--row-hover); }
+  .name { font-weight: 600; }
+  .sub { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .b-failing, .b-failed, .b-terminated, .b-timed_out, .b-missed { color: var(--bad); background: var(--bad-bg); }
+  .b-ok, .b-success { color: var(--good); background: var(--good-bg); }
+  .b-running { color: var(--run); background: var(--run-bg); }
+  .b-disabled, .b-never_run, .b-skipped { color: var(--off); background: var(--off-bg); }
+  .nowrap { white-space: nowrap; }
+  .empty { padding: 34px 20px; text-align: center; color: var(--muted); }
+  .notice { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(680px, 100%); background: var(--panel);
+            border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.18); overflow-y: auto;
+            padding: 18px 22px 40px; display: none; }
+  .drawer.open { display: block; }
+  .drawer h2 { font-size: 17px; margin: 0 0 2px; overflow-wrap: anywhere; }
+  .drawer h3 { font-size: 13px; color: var(--muted); margin: 22px 0 8px; font-weight: 600; }
+  .close { float: right; border: 1px solid var(--line); background: none; color: inherit; border-radius: 6px;
+           padding: 4px 10px; font: inherit; cursor: pointer; }
+  dl { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; margin: 14px 0 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto;
+        font: 12px/1.45 Consolas, ui-monospace, monospace; max-height: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  details summary { cursor: pointer; color: var(--accent); }
+
+  .login { max-width: 380px; margin: 12vh auto 0; background: var(--panel); border: 1px solid var(--line);
+           border-radius: 8px; padding: 22px; }
+  .login p { color: var(--muted); margin: 6px 0 14px; }
+  .login input { width: 100%; }
+  .login button { margin-top: 12px; font: inherit; padding: 7px 16px; border-radius: 6px; border: 0;
+                  background: var(--accent); color: #fff; cursor: pointer; }
+  .error { color: var(--bad); margin-top: 10px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+
+<form class="login" id="login" hidden>
+  <h1>TaskFleet</h1>
+  <p>Enter the API key from the server's appsettings.json.</p>
+  <input type="password" id="key" autocomplete="current-password" aria-label="API key" required>
+  <button type="submit">Open dashboard</button>
+  <div class="error" id="loginError" role="alert"></div>
+</form>
+
+<div id="app" hidden>
+  <header>
+    <h1>TaskFleet</h1>
+    <div class="counts" id="counts"></div>
+    <div class="updated" id="updated"></div>
+  </header>
+  <main>
+    <div class="notice" id="notice" hidden></div>
+    <div class="servers" id="servers"></div>
+    <div class="controls">
+      <input type="search" id="search" placeholder="Filter by task, server, account or command" aria-label="Filter tasks">
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr><th>Status</th><th>Task</th><th>Server</th><th>Schedule</th><th>Last run</th><th>Next run</th><th>Runs as</th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty" hidden></div>
+    </div>
+  </main>
+</div>
+
+<aside class="drawer" id="drawer" aria-label="Task details"></aside>
+
+<script>
+(() => {
+  const REFRESH_MS = 30000;
+  const OFFLINE_AFTER_MS = 15 * 60 * 1000;
+  const HEALTH_ORDER = ['failing', 'running', 'never_run', 'ok', 'disabled'];
+  const LABELS = {
+    failing: 'Failing', running: 'Running', never_run: 'Never run', ok: 'OK', disabled: 'Disabled',
+    success: 'Success', failed: 'Failed', terminated: 'Stopped', timed_out: 'Timed out',
+    missed: 'Missed', skipped: 'Skipped',
+  };
+
+  const $ = id => document.getElementById(id);
+  const state = { key: null, tasks: [], servers: [], health: null, server: null, query: '', openId: null };
+
+  // The key lives in sessionStorage so a refresh does not ask again; fall back to memory if blocked.
+  try { state.key = sessionStorage.getItem('taskfleet.key'); } catch { /* storage unavailable */ }
+
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const badge = v => `<span class="badge b-${esc(v)}">${esc(LABELS[v] ?? v)}</span>`;
+
+  function ago(iso) {
+    if (!iso) return '';
+    const ms = Date.now() - new Date(iso).getTime();
+    const abs = Math.abs(ms);
+    const text = abs < 60e3 ? 'under a minute' : abs < 3600e3 ? Math.round(abs / 60e3) + ' min'
+      : abs < 86400e3 ? Math.round(abs / 3600e3) + ' h' : Math.round(abs / 86400e3) + ' d';
+    return ms >= 0 ? text + ' ago' : 'in ' + text;
+  }
+  // Values like 0x00041301 (running) are scheduler states, not results worth showing in the list.
+  const isRealResult = t => t.lastResult && !(t.lastResult >= 0x41300 && t.lastResult <= 0x413FF);
+  const local = iso => iso ? new Date(iso).toLocaleString() : '';
+  // null means the agent could not read the definition; an empty string means the task has no trigger.
+  const schedule = t => t.triggers == null ? 'Unknown' : (t.triggers || 'No trigger');
+  function duration(a, b) {
+    if (!a || !b) return '';
+    const s = Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000));
+    return s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s'
+      : Math.floor(s / 3600) + ' h ' + Math.floor((s % 3600) / 60) + ' min';
+  }
+
+  async function api(path) {
+    const res = await fetch('api/' + path, { headers: { 'X-Api-Key': state.key ?? '' } });
+    if (res.status === 401) { const e = new Error('unauthorized'); e.unauthorized = true; throw e; }
+    if (!res.ok) throw new Error('Server answered ' + res.status);
+    return res.json();
+  }
+
+  function showLogin(message) {
+    $('app').hidden = true; $('login').hidden = false; $('loginError').textContent = message ?? '';
+    $('key').focus();
+  }
+
+  async function load() {
+    try {
+      const [servers, tasks] = await Promise.all([api('servers'), api('tasks')]);
+      state.servers = servers; state.tasks = tasks;
+      $('login').hidden = true; $('app').hidden = false;
+      $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+      render();
+      if (state.openId !== null) openTask(state.openId, true);
+    } catch (e) {
+      if (e.unauthorized) { showLogin(state.key ? 'That key was not accepted.' : ''); state.key = null; }
+      else if ($('app').hidden) showLogin('Could not reach the server: ' + e.message);
+      else $('updated').textContent = 'Refresh failed: ' + e.message;
+    }
+  }
+
+  function visibleTasks() {
+    const q = state.query.trim().toLowerCase();
+    return state.tasks
+      .filter(t => !state.health || t.health === state.health)
+      .filter(t => !state.server || t.server === state.server)
+      .filter(t => !q || [t.name, t.path, t.server, t.runAs, t.actions, t.triggers]
+        .some(v => v && v.toLowerCase().includes(q)))
+      .sort((a, b) => HEALTH_ORDER.indexOf(a.health) - HEALTH_ORDER.indexOf(b.health)
+        || a.server.localeCompare(b.server) || a.path.localeCompare(b.path));
+  }
+
+  function render() {
+    const inScope = state.tasks.filter(t => !state.server || t.server === state.server);
+    $('counts').innerHTML = HEALTH_ORDER.map(h => {
+      const n = inScope.filter(t => t.health === h).length;
+      return `<button type="button" class="count${state.health === h ? ' active' : ''}" data-health="${h}"
+        aria-pressed="${state.health === h}"><b>${n}</b>${esc(LABELS[h])}</button>`;
+    }).join('');
+
+    $('servers').innerHTML = state.servers.map(s => {
+      const offline = !s.lastSeenUtc || Date.now() - new Date(s.lastSeenUtc).getTime() > OFFLINE_AFTER_MS;
+      return `<button type="button" class="server${state.server === s.name ? ' active' : ''}" data-server="${esc(s.name)}"
+        aria-pressed="${state.server === s.name}" title="Agent ${esc(s.agentVersion ?? 'unknown')}, last seen ${esc(local(s.lastSeenUtc))}">
+        <span class="dot${offline ? ' offline' : ''}"></span>${esc(s.name)}
+        <small>${s.taskCount} tasks${offline ? ', agent offline ' + esc(ago(s.lastSeenUtc)) : ''}</small>
+        ${s.historyEnabled ? '' : '<small class="flag">history off</small>'}</button>`;
+    }).join('');
+
+    const noHistory = state.servers.filter(s => !s.historyEnabled).map(s => s.name);
+    $('notice').hidden = noHistory.length === 0;
+    $('notice').textContent = noHistory.length
+      ? 'Task history is switched off on ' + noHistory.join(', ') +
+        '. Run history is not available there until it is enabled.' : '';
+
+    const tasks = visibleTasks();
+    $('rows').innerHTML = tasks.map(t => `
+      <tr class="task" data-id="${t.id}" tabindex="0">
+        <td>${badge(t.health)}</td>
+        <td><div class="name">${esc(t.name)}</div><div class="sub">${esc(t.path)}</div>
+            ${t.health === 'failing' && t.lastRunNote ? `<div class="sub">${esc(t.lastRunNote)}</div>` : ''}</td>
+        <td class="nowrap">${esc(t.server)}</td>
+        <td>${esc(schedule(t))}</td>
+        <td class="nowrap">${t.lastRunUtc ? esc(ago(t.lastRunUtc)) : 'Never'}
+            ${t.lastRunUtc && isRealResult(t) ? `<div class="sub">result ${esc(t.lastResultText)}</div>` : ''}</td>
+        <td class="nowrap">${t.nextRunUtc ? esc(ago(t.nextRunUtc)) : ''}</td>
+        <td>${esc(t.runAs ?? '')}</td>
+      </tr>`).join('');
+
+    $('empty').hidden = tasks.length > 0;
+    $('empty').textContent = state.tasks.length === 0
+      ? 'No tasks yet. Install the agent on a server and it will appear here within a minute.'
+      : 'No tasks match the current filter.';
+  }
+
+  async function openTask(id, silent) {
+    state.openId = id;
+    const drawer = $('drawer');
+    let d;
+    try { d = await api('tasks/' + id); }
+    catch (e) { if (!silent) { drawer.innerHTML = `<p class="error">${esc(e.message)}</p>`; drawer.classList.add('open'); } return; }
+    if (state.openId !== id) return;
+
+    const t = d.task;
+    const xmlWasOpen = drawer.querySelector('details')?.open;
+    drawer.innerHTML = `
+      <button type="button" class="close" id="close">Close</button>
+      <h2>${esc(t.name)}</h2>
+      <div class="sub">${esc(t.server)} ${esc(t.path)}</div>
+      <dl>
+        <dt>Status</dt><dd>${badge(t.health)}</dd>
+        <dt>Schedule</dt><dd>${esc(schedule(t))}</dd>
+        <dt>Action</dt><dd>${esc(t.actions || '')}</dd>
+        <dt>Runs as</dt><dd>${esc(t.runAs ?? '')}</dd>
+        <dt>Author</dt><dd>${esc(d.author ?? '')}</dd>
+        <dt>Last run</dt><dd>${t.lastRunUtc ? esc(local(t.lastRunUtc)) + ' (result ' + esc(t.lastResultText) + ')' : 'Never'}</dd>
+        <dt>Next run</dt><dd>${esc(local(t.nextRunUtc))}</dd>
+        <dt>Missed runs</dt><dd>${t.missedRuns}</dd>
+      </dl>
+      <h3>Run history</h3>
+      ${d.runs.length === 0 ? '<div class="sub">No runs recorded yet.</div>' : `
+      <div class="tablewrap"><table>
+        <thead><tr><th>Started</th><th>Took</th><th>Result</th><th>Exit code</th><th>Note</th></tr></thead>
+        <tbody>${d.runs.map(r => `<tr>
+          <td class="nowrap">${esc(local(r.startedUtc))}</td>
+          <td class="nowrap">${esc(duration(r.startedUtc, r.finishedUtc))}</td>
+          <td>${badge(r.status)}</td>
+          <td>${esc(r.exitCodeText ?? '')}</td>
+          <td>${esc(r.note ?? '')}</td></tr>`).join('')}</tbody>
+      </table></div>`}
+      ${d.definitionXml ? `<h3>Definition</h3><details${xmlWasOpen ? ' open' : ''}><summary>Task XML</summary><pre>${esc(d.definitionXml)}</pre></details>` : ''}`;
+    drawer.classList.add('open');
+    $('close').onclick = closeDrawer;
+    if (!silent) $('close').focus();
+  }
+
+  function closeDrawer() { state.openId = null; $('drawer').classList.remove('open'); }
+
+  $('login').addEventListener('submit', e => {
+    e.preventDefault();
+    state.key = $('key').value.trim();
+    try { sessionStorage.setItem('taskfleet.key', state.key); } catch { /* keep in memory only */ }
+    $('key').value = '';
+    load();
+  });
+  $('search').addEventListener('input', e => { state.query = e.target.value; render(); });
+  $('counts').addEventListener('click', e => {
+    const b = e.target.closest('[data-health]'); if (!b) return;
+    state.health = state.health === b.dataset.health ? null : b.dataset.health; render();
+  });
+  $('servers').addEventListener('click', e => {
+    const b = e.target.closest('[data-server]'); if (!b) return;
+    state.server = state.server === b.dataset.server ? null : b.dataset.server; render();
+  });
+  $('rows').addEventListener('click', e => {
+    const row = e.target.closest('tr.task'); if (row) openTask(Number(row.dataset.id));
+  });
+  $('rows').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    const row = e.target.closest('tr.task'); if (row) openTask(Number(row.dataset.id));
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+
+  if (state.key) load(); else showLogin();
+  setInterval(() => { if (state.key && !$('app').hidden) load(); }, REFRESH_MS);
+})();
+</script>
+</body>
+</html>

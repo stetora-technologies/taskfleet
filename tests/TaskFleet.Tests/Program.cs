@@ -1,0 +1,158 @@
+using TaskFleet.Shared;
+
+var failures = 0;
+var checks = 0;
+
+void Check(string name, object? actual, object? expected)
+{
+    checks++;
+    if (Equals(actual, expected)) return;
+    failures++;
+    Console.WriteLine($"FAIL {name}: expected {expected ?? "null"}, got {actual ?? "null"}");
+}
+
+var t0 = new DateTime(2026, 11, 12, 3, 0, 0, DateTimeKind.Utc);
+long record = 1000;
+const string Path = @"\Ops\NightlyExport";
+const string Instance = "7F3C2A10-AAAA-BBBB-CCCC-000000000001";
+
+TaskEvent Ev(int id, int seconds, string? instance = Instance, int? result = null) =>
+    new(record++, id, t0.AddSeconds(seconds), Path, instance, result, null, null);
+
+// Replays events the way the server does: each event is applied to the run stored under its key.
+Dictionary<string, RunRecord> Replay(params TaskEvent[] events)
+{
+    var runs = new Dictionary<string, RunRecord>();
+    foreach (var e in events)
+    {
+        var key = RunReducer.KeyFor(e);
+        var next = RunReducer.Apply(runs.GetValueOrDefault(key), e);
+        if (next is not null) runs[key] = next;
+    }
+    return runs;
+}
+
+// A normal run: started, action started, action finished with 0, task completed.
+{
+    var runs = Replay(Ev(100, 0), Ev(200, 1), Ev(201, 95, result: 0), Ev(102, 95));
+    Check("clean run: one run", runs.Count, 1);
+    var run = runs.Values.Single();
+    Check("clean run: status", run.Status, RunStatus.Success);
+    Check("clean run: exit code", run.ExitCode, 0);
+    Check("clean run: started", run.StartedUtc, t0);
+    Check("clean run: finished", run.FinishedUtc, t0.AddSeconds(95));
+    Check("clean run: no note", run.Note, null);
+}
+
+// The case Task Scheduler hides: the task "completed" but the program exited with 1.
+{
+    var run = Replay(Ev(100, 0), Ev(200, 1), Ev(201, 30, result: 1), Ev(102, 30)).Values.Single();
+    Check("nonzero exit: status", run.Status, RunStatus.Failed);
+    Check("nonzero exit: exit code", run.ExitCode, 1);
+    Check("nonzero exit: note", run.Note, "Action exited with code 1");
+}
+
+// Two actions, the second fails. A later clean event must not turn it back into a success.
+{
+    var run = Replay(Ev(100, 0), Ev(201, 10, result: 0), Ev(201, 20, result: 2), Ev(201, 25, result: 0), Ev(102, 26))
+        .Values.Single();
+    Check("multi action: status", run.Status, RunStatus.Failed);
+    Check("multi action: first failure kept", run.ExitCode, 2);
+    Check("multi action: finished at failure", run.FinishedUtc, t0.AddSeconds(20));
+}
+
+// Still running: no completion event yet.
+{
+    var run = Replay(Ev(100, 0), Ev(200, 1)).Values.Single();
+    Check("in progress: status", run.Status, RunStatus.Running);
+    Check("in progress: not finished", run.FinishedUtc, null);
+}
+
+// Logon failure after a password change. No instance was created.
+{
+    var run = Replay(Ev(104, 0, instance: null, result: unchecked((int)0x8007052E))).Values.Single();
+    Check("logon failure: status", run.Status, RunStatus.Failed);
+    Check("logon failure: note", run.Note, "Logon failed for the run-as account (0x8007052E)");
+    Check("logon failure: finished", run.FinishedUtc, t0);
+}
+
+// A launch refused because the previous run is still going. The event names the running
+// instance, which must be left alone.
+{
+    var runs = Replay(Ev(100, 0), Ev(322, 600), Ev(201, 900, result: 0), Ev(102, 900));
+    Check("overlap: two runs", runs.Count, 2);
+    Check("overlap: original succeeds", runs[RunReducer.KeyFor(Ev(100, 0))].Status, RunStatus.Success);
+    Check("overlap: one skipped", runs.Values.Count(r => r.Status == RunStatus.Skipped), 1);
+}
+
+// Stopped by a user, then the usual completion event follows.
+{
+    var run = Replay(Ev(100, 0), Ev(111, 40), Ev(102, 41)).Values.Single();
+    Check("terminated: status", run.Status, RunStatus.Terminated);
+    Check("terminated: finished at stop", run.FinishedUtc, t0.AddSeconds(40));
+}
+
+// Time limit reached.
+Check("timeout: status", Replay(Ev(100, 0), Ev(329, 7200)).Values.Single().Status, RunStatus.TimedOut);
+
+// Missed schedule.
+Check("missed: status", Replay(Ev(153, 0, instance: null)).Values.Single().Status, RunStatus.Missed);
+
+// Events arriving out of order across batches: the start time is still the earliest.
+{
+    var run = Replay(Ev(201, 50, result: 0), Ev(100, 0), Ev(102, 51)).Values.Single();
+    Check("out of order: started", run.StartedUtc, t0);
+    Check("out of order: status", run.Status, RunStatus.Success);
+}
+
+// The same instance id in different casing or with braces stripped is one run.
+Check("key: case insensitive",
+    RunReducer.KeyFor(Ev(100, 0, instance: Instance.ToLowerInvariant())), RunReducer.KeyFor(Ev(102, 5)));
+
+// Events that are not about runs are ignored by the reducer.
+Check("registration event ignored", RunReducer.Apply(null, Ev(106, 0)), null);
+
+// Exit code formatting.
+Check("format: small", RunReducer.FormatCode(1), "1");
+Check("format: hresult", RunReducer.FormatCode(unchecked((int)0x80070002)), "0x80070002");
+Check("format: scheduler status", RunReducer.FormatCode(0x41303), "0x00041303");
+
+// Health shown in the fleet list.
+Check("health: disabled wins", TaskHealth.Compute(false, "Disabled", RunStatus.Failed, 1), TaskHealth.Disabled);
+Check("health: running state", TaskHealth.Compute(true, "Running", RunStatus.Success, 0), TaskHealth.Running);
+Check("health: failed run", TaskHealth.Compute(true, "Ready", RunStatus.Failed, 0), TaskHealth.Failing);
+Check("health: skipped run falls back to last result", TaskHealth.Compute(true, "Ready", RunStatus.Skipped, 0), TaskHealth.Ok);
+Check("health: success", TaskHealth.Compute(true, "Ready", RunStatus.Success, 0), TaskHealth.Ok);
+Check("health: no history, clean result", TaskHealth.Compute(true, "Ready", null, 0), TaskHealth.Ok);
+Check("health: no history, bad result", TaskHealth.Compute(true, "Ready", null, 1), TaskHealth.Failing);
+Check("health: never run", TaskHealth.Compute(true, "Ready", null, 0x41303), TaskHealth.NeverRun);
+Check("health: no data", TaskHealth.Compute(true, "Ready", null, null), TaskHealth.NeverRun);
+
+// Schedule wording. The agent builds it from each trigger's properties; these are the pieces.
+Check("span: seconds", ScheduleText.Span(TimeSpan.FromSeconds(30)), "30 s");
+Check("span: minutes", ScheduleText.Span(TimeSpan.FromMinutes(5)), "5 min");
+Check("span: hours", ScheduleText.Span(TimeSpan.FromHours(7)), "7 h");
+Check("span: hours and minutes", ScheduleText.Span(new TimeSpan(3, 30, 0)), "3 h 30 min");
+Check("span: minutes and seconds", ScheduleText.Span(new TimeSpan(0, 1, 30)), "1 min 30 s");
+Check("span: one day", ScheduleText.Span(TimeSpan.FromDays(1)), "1 day");
+Check("span: days", ScheduleText.Span(TimeSpan.FromDays(2)), "2 days");
+Check("span: a day and a half stays in hours", ScheduleText.Span(TimeSpan.FromHours(36)), "36 h");
+Check("every: day", ScheduleText.Every(TimeSpan.FromDays(1)), "every day");
+Check("every: hour", ScheduleText.Every(TimeSpan.FromHours(1)), "every hour");
+Check("every: minute", ScheduleText.Every(TimeSpan.FromMinutes(1)), "every minute");
+Check("every: hours", ScheduleText.Every(TimeSpan.FromHours(7)), "every 7 h");
+Check("every: mixed", ScheduleText.Every(new TimeSpan(3, 30, 0)), "every 3 h 30 min");
+Check("stamp", ScheduleText.Stamp(new DateTime(2026, 11, 17, 21, 4, 0)), "2026-11-17 21:04");
+Check("clock", ScheduleText.Clock(new DateTime(2026, 11, 17, 14, 37, 0)), "14:37");
+Check("describe: repeat",
+    ScheduleText.Describe("Once at 1992-05-01 01:00", null, TimeSpan.FromDays(1), null, true),
+    "Once at 1992-05-01 01:00, then every day");
+Check("describe: repeat and expiry",
+    ScheduleText.Describe("At log on of any user", null, new TimeSpan(3, 30, 0), new DateTime(2032, 5, 2, 8, 0, 0), true),
+    "At log on of any user, then every 3 h 30 min, until 2032-05-02");
+Check("describe: delay", ScheduleText.Describe("At startup", TimeSpan.FromSeconds(30), null, null, true), "At startup, after 30 s");
+Check("describe: disabled", ScheduleText.Describe("Daily at 14:37", null, null, null, false), "Daily at 14:37 (disabled)");
+Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37", TimeSpan.Zero, TimeSpan.Zero, null, true), "Daily at 14:37");
+
+Console.WriteLine(failures == 0 ? $"All {checks} checks passed." : $"{failures} of {checks} checks failed.");
+return failures == 0 ? 0 : 1;

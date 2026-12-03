@@ -1,0 +1,40 @@
+# Pushing a tag like v0.1.0 builds both programs and attaches the zips to a GitHub release,
+# so nobody needs the .NET SDK to try TaskFleet.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check the run-building rules
+        run: dotnet run --project tests/TaskFleet.Tests
+
+      - name: Publish
+        run: |
+          dotnet publish src/TaskFleet.Server -c Release -r win-x64   --self-contained -p:PublishSingleFile=true -o publish/server-win-x64
+          dotnet publish src/TaskFleet.Server -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -o publish/server-linux-x64
+          dotnet publish src/TaskFleet.Agent  -c Release              --self-contained -p:PublishSingleFile=true -o publish/agent-win-x64
+
+      - name: Zip
+        working-directory: publish
+        run: |
+          for d in */; do d="${d%/}"; zip -qr "taskfleet-$d-$GITHUB_REF_NAME.zip" "$d"; done
+          ls -l *.zip
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" publish/*.zip --title "$GITHUB_REF_NAME" --generate-notes

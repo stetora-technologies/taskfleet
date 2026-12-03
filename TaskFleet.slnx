@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TaskFleet.Agent/TaskFleet.Agent.csproj" />
+    <Project Path="src/TaskFleet.Server/TaskFleet.Server.csproj" />
+    <Project Path="src/TaskFleet.Shared/TaskFleet.Shared.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TaskFleet.Tests/TaskFleet.Tests.csproj" />
+  </Folder>
+</Solution>
