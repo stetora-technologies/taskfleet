@@ -1,0 +1,23 @@
+# Every push to main and every pull request: build everything and run the checks.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build
+        run: dotnet build TaskFleet.slnx
+
+      - name: Check the run-building rules
+        run: dotnet run --project tests/TaskFleet.Tests
