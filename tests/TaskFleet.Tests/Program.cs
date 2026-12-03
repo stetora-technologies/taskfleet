@@ -274,5 +274,67 @@ Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37"
     }
 }
 
+// Incidents: one open incident per task, opened by the first failing run, closed by the next success.
+{
+    var open = new DateTime(2026, 12, 4, 3, 0, 0, DateTimeKind.Utc);
+    var later = open.AddHours(1);
+    var earlier = open.AddHours(-1);
+    Check("incident: first failure opens", Incidents.Decide(RunStatus.Running, RunStatus.Failed, open, null, null), IncidentChange.Open);
+    Check("incident: a new run that is already missed opens", Incidents.Decide(null, RunStatus.Missed, open, null, null), IncidentChange.Open);
+    Check("incident: stopped opens", Incidents.Decide(RunStatus.Running, RunStatus.Terminated, open, null, null), IncidentChange.Open);
+    Check("incident: timed out opens", Incidents.Decide(RunStatus.Running, RunStatus.TimedOut, open, null, null), IncidentChange.Open);
+    Check("incident: another failure while open changes nothing", Incidents.Decide(RunStatus.Running, RunStatus.Failed, later, open, null), IncidentChange.None);
+    Check("incident: the same status again changes nothing", Incidents.Decide(RunStatus.Failed, RunStatus.Failed, open, open, null), IncidentChange.None);
+    Check("incident: success after the failure closes", Incidents.Decide(RunStatus.Running, RunStatus.Success, later, open, null), IncidentChange.Close);
+    Check("incident: success with nothing open changes nothing", Incidents.Decide(RunStatus.Running, RunStatus.Success, later, null, null), IncidentChange.None);
+    Check("incident: an older success does not close", Incidents.Decide(RunStatus.Running, RunStatus.Success, earlier, open, null), IncidentChange.None);
+    Check("incident: a late failure from before the newest success is ignored", Incidents.Decide(RunStatus.Running, RunStatus.Failed, earlier, null, open), IncidentChange.None);
+    Check("incident: the newest success counts even when it closed nothing", Incidents.Decide(RunStatus.Running, RunStatus.Failed, earlier, null, open), IncidentChange.None);
+    Check("incident: a failure after the newest success opens", Incidents.Decide(RunStatus.Running, RunStatus.Failed, later, null, open), IncidentChange.Open);
+    Check("incident: running changes nothing", Incidents.Decide(null, RunStatus.Running, open, null, null), IncidentChange.None);
+    Check("incident: skipped changes nothing", Incidents.Decide(null, RunStatus.Skipped, open, open, null), IncidentChange.None);
+}
+
+// Deliveries: oldest first, and a failed one holds its channel until its retry time.
+{
+    var now = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
+    var due = new PendingDelivery(1, "webhook", 1, now.AddSeconds(-1));
+    var waiting = new PendingDelivery(1, "webhook", 1, now.AddSeconds(30));
+    var fresh = new PendingDelivery(2, "webhook", 0, null);
+    Check("delivery: nothing pending", Deliveries.Next([], now), null);
+    Check("delivery: oldest first", Deliveries.Next([fresh, new PendingDelivery(3, "webhook", 0, null)], now)?.AlertId, 2L);
+    Check("delivery: a due retry goes first", Deliveries.Next([due, fresh], now)?.AlertId, 1L);
+    Check("delivery: a waiting retry blocks the newer ones", Deliveries.Next([waiting, fresh], now), null);
+    Check("backoff: first", Deliveries.Backoff(1), TimeSpan.FromSeconds(30));
+    Check("backoff: second", Deliveries.Backoff(2), TimeSpan.FromMinutes(1));
+    Check("backoff: third", Deliveries.Backoff(3), TimeSpan.FromMinutes(2));
+    Check("backoff: fourth", Deliveries.Backoff(4), TimeSpan.FromMinutes(5));
+    Check("backoff: fifth", Deliveries.Backoff(5), TimeSpan.FromMinutes(10));
+    Check("backoff: then every ten minutes", Deliveries.Backoff(40), TimeSpan.FromMinutes(10));
+}
+
+// Alert text. Times are when the run finished, in UTC; the link only when the server knows its address.
+{
+    var failedAt = new DateTime(2026, 12, 3, 3, 0, 0, DateTimeKind.Utc);
+    var failing = AlertText.TaskFailing("WIN-SRV01", @"\Ops\NightlyExport", failedAt, "Action exited with code 1", "http://taskfleet:5080/#task=42");
+    Check("alert failing: subject", failing.Subject, "[TaskFleet] Failing: NightlyExport on WIN-SRV01");
+    Check("alert failing: body", failing.Body, "\\Ops\\NightlyExport on WIN-SRV01 failed at 2026-12-03 03:00 UTC.\nAction exited with code 1\nhttp://taskfleet:5080/#task=42");
+    Check("alert failing: no note, no link", AlertText.TaskFailing("WIN-SRV01", @"\Ops\NightlyExport", failedAt, null, null).Body,
+        "\\Ops\\NightlyExport on WIN-SRV01 failed at 2026-12-03 03:00 UTC.");
+    var recovered = AlertText.TaskRecovered("WIN-SRV01", @"\Ops\NightlyExport", failedAt.AddHours(1), failedAt, null);
+    Check("alert recovered: subject", recovered.Subject, "[TaskFleet] Recovered: NightlyExport on WIN-SRV01");
+    Check("alert recovered: body", recovered.Body, "\\Ops\\NightlyExport on WIN-SRV01 succeeded at 2026-12-03 04:00 UTC, after failing since 03:00 UTC.");
+    Check("alert recovered: across days", AlertText.TaskRecovered("WIN-SRV01", @"\Ops\NightlyExport", failedAt.AddDays(1), failedAt, null).Body,
+        "\\Ops\\NightlyExport on WIN-SRV01 succeeded at 2026-12-04 03:00 UTC, after failing since 2026-12-03 03:00 UTC.");
+    var quiet = AlertText.AgentQuiet("WIN-SRV01", new DateTime(2026, 12, 3, 2, 40, 0, DateTimeKind.Utc), new DateTime(2026, 12, 3, 2, 57, 0, DateTimeKind.Utc));
+    Check("alert quiet: subject", quiet.Subject, "[TaskFleet] Agent quiet: WIN-SRV01");
+    Check("alert quiet: body", quiet.Body, "No report from the agent on WIN-SRV01 since 2026-12-03 02:40 UTC (17 min).");
+    var back = AlertText.AgentBack("WIN-SRV01", new DateTime(2026, 12, 3, 2, 40, 0, DateTimeKind.Utc), new DateTime(2026, 12, 3, 3, 22, 0, DateTimeKind.Utc));
+    Check("alert back: subject", back.Subject, "[TaskFleet] Agent back: WIN-SRV01");
+    Check("alert back: body", back.Body, "The agent on WIN-SRV01 is reporting again after 42 min.");
+    Check("alert: task name is the last segment", AlertText.Name(@"\Ops\Nightly\Export"), "Export");
+    Check("alert: name of a root task", AlertText.Name(@"\Backup"), "Backup");
+}
+
 Console.WriteLine(failures == 0 ? $"All {checks} checks passed." : $"{failures} of {checks} checks failed.");
 return failures == 0 ? 0 : 1;
