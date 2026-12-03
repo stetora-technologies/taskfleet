@@ -1,0 +1,65 @@
+#!/bin/bash
+# End-to-end probes against a running server. run.sh starts one for you; or point BASE and KEY
+# at your own. Every check prints PASS or FAIL and the script exits 1 if anything failed.
+set -u
+BASE=${BASE:-http://127.0.0.1:5080}
+KEY=${KEY:?set KEY to the server's API key}
+J='Content-Type: application/json'
+pass=0; fail=0
+
+chk() { if [ "$2" = "$3" ]; then echo "PASS $1: $2"; pass=$((pass+1)); else echo "FAIL $1: got [$2] want [$3]"; fail=$((fail+1)); fi; }
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+get()  { curl -s -H "X-Api-Key: $KEY" "$BASE/api/$1"; }
+post() { curl -s -w '\n%{http_code}' -X POST -H "X-Api-Key: $KEY" -H "$J" -d "$2" "$BASE/api/$1"; }
+
+# --- dashboard and auth ---
+chk "dashboard served"        "$(code $BASE/)" 200
+chk "dashboard names itself"  "$(curl -s $BASE/ | grep -c TaskFleet | awk '{print ($1>=1)?"yes":"no"}')" yes
+chk "no key"                  "$(code $BASE/api/servers)" 401
+chk "wrong key"               "$(code -H 'X-Api-Key: wrong' $BASE/api/servers)" 401
+chk "right key"               "$(code -H "X-Api-Key: $KEY" $BASE/api/servers)" 200
+chk "empty fleet"             "$(get servers)" '[]'
+
+# --- one server, one task, one failing run ---
+INV='{"server":"WIN-SMOKE01","agentVersion":"0.1.0","sentUtc":"2026-12-02T09:00:00Z","historyLogEnabled":true,"tasks":[{"path":"\\Ops\\NightlyExport","name":"NightlyExport","enabled":true,"state":"Ready","runAs":"CONTOSO\\svc-export","author":"CONTOSO\\admin","actions":"C:\\Jobs\\export.exe /full","triggers":"Daily at 03:00","lastRunUtc":"2026-12-02T03:00:30Z","lastResult":0,"nextRunUtc":"2026-12-03T03:00:00Z","missedRuns":0,"definitionXml":"<Task/>"}]}'
+chk "inventory accepted"      "$(post ingest/inventory "$INV" | tail -1)" 200
+
+I=7f3c2a10-aaaa-bbbb-cccc-000000000001; P='\\Ops\\NightlyExport'
+EVT="{\"server\":\"WIN-SMOKE01\",\"events\":[
+{\"recordId\":1001,\"eventId\":100,\"timeUtc\":\"2026-12-02T03:00:00Z\",\"taskPath\":\"$P\",\"instanceId\":\"$I\",\"resultCode\":null,\"actionName\":null,\"userContext\":\"CONTOSO\\\\svc-export\"},
+{\"recordId\":1002,\"eventId\":200,\"timeUtc\":\"2026-12-02T03:00:01Z\",\"taskPath\":\"$P\",\"instanceId\":\"$I\",\"resultCode\":null,\"actionName\":\"C:\\\\Jobs\\\\export.exe\",\"userContext\":null},
+{\"recordId\":1003,\"eventId\":201,\"timeUtc\":\"2026-12-02T03:00:30Z\",\"taskPath\":\"$P\",\"instanceId\":\"$I\",\"resultCode\":1,\"actionName\":\"C:\\\\Jobs\\\\export.exe\",\"userContext\":null},
+{\"recordId\":1004,\"eventId\":102,\"timeUtc\":\"2026-12-02T03:00:30Z\",\"taskPath\":\"$P\",\"instanceId\":\"$I\",\"resultCode\":null,\"actionName\":null,\"userContext\":null}]}"
+chk "events accepted"         "$(post ingest/events "$EVT" | head -1)" '{"accepted":4}'
+chk "events re-sent, ignored" "$(post ingest/events "$EVT" | head -1)" '{"accepted":0}'
+
+T=$(get tasks)
+chk "one task"                "$(echo "$T" | jq 'length')" 1
+chk "health failing"          "$(echo "$T" | jq -r '.[0].health')" failing
+chk "last run failed"         "$(echo "$T" | jq -r '.[0].lastRunStatus')" failed
+chk "scheduler said 0"        "$(echo "$T" | jq -r '.[0].lastResultText')" 0
+chk "note names the code"     "$(echo "$T" | jq -r '.[0].lastRunNote')" 'Action exited with code 1'
+
+ID=$(echo "$T" | jq '.[0].id'); D=$(get tasks/$ID)
+chk "one run"                 "$(echo "$D" | jq '.runs|length')" 1
+chk "run failed"              "$(echo "$D" | jq -r '.runs[0].status')" failed
+chk "run exit code"           "$(echo "$D" | jq '.runs[0].exitCode')" 1
+chk "run started"             "$(echo "$D" | jq -r '.runs[0].startedUtc' | cut -c1-19)" 2026-12-02T03:00:00
+chk "run finished"            "$(echo "$D" | jq -r '.runs[0].finishedUtc' | cut -c1-19)" 2026-12-02T03:00:30
+chk "author"                  "$(echo "$D" | jq -r '.author')" 'CONTOSO\admin'
+chk "unknown task is 404"     "$(code -H "X-Api-Key: $KEY" $BASE/api/tasks/999)" 404
+
+SV=$(get servers)
+chk "server listed"           "$(echo "$SV" | jq -r '.[0].name')" WIN-SMOKE01
+chk "server task count"       "$(echo "$SV" | jq '.[0].taskCount')" 1
+chk "server history flag"     "$(echo "$SV" | jq '.[0].historyEnabled')" true
+
+# --- unreadable definition vs no trigger ---
+INV2='{"server":"WIN-SMOKE02","agentVersion":"0.1.0","sentUtc":"2026-12-02T22:00:00Z","historyLogEnabled":true,"tasks":[{"path":"\\Ops\\LockedDown","name":"LockedDown","enabled":true,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":null,"lastRunUtc":null,"lastResult":null,"nextRunUtc":null,"missedRuns":0,"definitionXml":null},{"path":"\\Ops\\ManualOnly","name":"ManualOnly","enabled":true,"state":"Ready","runAs":"SYSTEM","author":"ops","actions":"C:\\Jobs\\manual.exe","triggers":"","lastRunUtc":null,"lastResult":null,"nextRunUtc":null,"missedRuns":0,"definitionXml":"<Task/>"}]}'
+chk "second server accepted"  "$(post ingest/inventory "$INV2" | tail -1)" 200
+T2=$(get tasks | jq -c '[.[] | select(.server=="WIN-SMOKE02")]')
+chk "null schedule kept null" "$(echo "$T2" | jq -r '.[] | select(.name=="LockedDown") | .triggers')" null
+chk "empty schedule kept"     "$(echo "$T2" | jq -r '.[] | select(.name=="ManualOnly") | .triggers | length')" 0
+
+echo "SUMMARY: pass=$pass fail=$fail"
+[ "$fail" -eq 0 ]

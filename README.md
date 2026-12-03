@@ -25,6 +25,7 @@ Not built yet: alerts, captured program output, git export of task definitions, 
 | `src/TaskFleet.Server` | Web API, SQLite storage and the dashboard page |
 | `src/TaskFleet.Shared` | Wire format, plus the logic that turns events into runs |
 | `tests/TaskFleet.Tests` | Checks for that logic: `dotnet run --project tests/TaskFleet.Tests` |
+| `tests/smoke` | Probes against a running server: `tests/smoke/run.sh` builds one and runs them |
 
 ## Build
 
