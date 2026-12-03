@@ -129,11 +129,13 @@ public sealed class Db
                 serverId = (long)cmd.ExecuteScalar()!;
             }
 
-            // The report is the full truth for this server: anything not in it no longer exists.
-            using (var cmd = Command(con, tx, "UPDATE tasks SET present = 0 WHERE server_id = $server",
-                ("$server", serverId)))
+            // A complete report is the full truth for this server: anything not in it no longer
+            // exists. A partial one only adds and updates.
+            if (!report.Partial)
             {
-                cmd.ExecuteNonQuery();
+                using var sweep = Command(con, tx, "UPDATE tasks SET present = 0 WHERE server_id = $server",
+                    ("$server", serverId));
+                sweep.ExecuteNonQuery();
             }
 
             foreach (var t in report.Tasks)

@@ -61,5 +61,29 @@ T2=$(get tasks | jq -c '[.[] | select(.server=="WIN-SMOKE02")]')
 chk "null schedule kept null" "$(echo "$T2" | jq -r '.[] | select(.name=="LockedDown") | .triggers')" null
 chk "empty schedule kept"     "$(echo "$T2" | jq -r '.[] | select(.name=="ManualOnly") | .triggers | length')" 0
 
+# --- partial inventories: only a complete scan may make tasks disappear ---
+# Bodies are built in variables first: the old bash on macOS mangles nested substitutions.
+task() { printf '{"path":"\\\\Ops\\\\%s","name":"%s","enabled":true,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":"","lastRunUtc":null,"lastResult":null,"nextRunUtc":null,"missedRuns":0,"definitionXml":null}' "$1" "$1"; }
+names() { get tasks | jq -c "[.[] | select(.server==\"$1\") | .name] | sort"; }
+A=$(task A); B=$(task B)
+HEAD3='"server":"WIN-SMOKE03","agentVersion":"0.2.0","historyLogEnabled":true'
+P0="{$HEAD3,\"sentUtc\":\"2026-12-03T09:00:00Z\",\"tasks\":[$A,$B],\"partial\":true}"
+P1="{$HEAD3,\"sentUtc\":\"2026-12-03T09:05:00Z\",\"tasks\":[$A],\"partial\":true}"
+P2="{$HEAD3,\"sentUtc\":\"2026-12-03T09:10:00Z\",\"tasks\":[$A]}"
+P3="{$HEAD3,\"sentUtc\":\"2026-12-03T09:15:00Z\",\"tasks\":[],\"partial\":true}"
+P4="{$HEAD3,\"sentUtc\":\"2026-12-03T09:20:00Z\",\"tasks\":null}"
+P5='{"server":"WIN-SMOKE03","events":null}'
+
+chk "p0 first ever report may be partial" "$(post ingest/inventory "$P0" | tail -1)" 200
+chk "p0 both tasks present"              "$(names WIN-SMOKE03)" '["A","B"]'
+chk "p1 partial report with A only"      "$(post ingest/inventory "$P1" | tail -1)" 200
+chk "p1 B survives a partial scan"       "$(names WIN-SMOKE03)" '["A","B"]'
+chk "p2 v0.1 report, no partial field"   "$(post ingest/inventory "$P2" | tail -1)" 200
+chk "p2 B gone after a complete scan"    "$(names WIN-SMOKE03)" '["A"]'
+chk "p3 empty partial changes nothing"   "$(post ingest/inventory "$P3" | tail -1)" 200
+chk "p3 A still there"                   "$(names WIN-SMOKE03)" '["A"]'
+chk "p4 null task list is 400"           "$(post ingest/inventory "$P4" | tail -1)" 400
+chk "p5 null event list is 400"          "$(post ingest/events "$P5" | tail -1)" 400
+
 echo "SUMMARY: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

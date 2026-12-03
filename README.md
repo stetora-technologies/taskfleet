@@ -120,6 +120,10 @@ are shipped from the saved position when it returns. The server ignores events i
 so a re-send is harmless. The Windows log is a ring buffer; a long outage on a very busy server
 can lose the oldest events. Raising that log's maximum size fixes it.
 
+**A scan the agent could not finish does not delete anything.** If a folder or a task cannot be
+read, the agent still sends what it got and marks the report partial. The server updates those
+tasks and leaves the rest alone. Only a complete scan removes tasks that have gone.
+
 ## How runs are built
 
 The agent ships raw events and the server assembles them, so the logic can change without

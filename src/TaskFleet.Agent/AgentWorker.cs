@@ -52,19 +52,31 @@ public sealed class AgentWorker : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            try
+            if (DateTime.UtcNow >= nextInventory)
             {
-                if (DateTime.UtcNow >= nextInventory)
+                try
                 {
                     historyEnabled = _tailer.EnsureLogEnabled();
-                    var tasks = _inventory.Collect();
+                    var (tasks, partial) = _inventory.Collect();
                     await _server.SendInventoryAsync(
-                        new InventoryReport(name, Version, DateTime.UtcNow, historyEnabled, tasks),
+                        new InventoryReport(name, Version, DateTime.UtcNow, historyEnabled, tasks, partial),
                         stoppingToken);
                     nextInventory = DateTime.UtcNow + inventoryEvery;
-                    _log.LogDebug("Sent {Count} tasks", tasks.Count);
+                    _log.LogDebug("Sent {Count} tasks{Partial}", tasks.Count, partial ? " (partial)" : "");
                 }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    // Usually the server being unreachable. Events below still get their turn.
+                    _log.LogWarning("Inventory pass failed, will retry: {Message}", ex.Message);
+                }
+            }
 
+            try
+            {
                 if (historyEnabled) await ShipEventsAsync(name, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -73,8 +85,7 @@ public sealed class AgentWorker : BackgroundService
             }
             catch (Exception ex)
             {
-                // Usually the server being unreachable. Keep going; the next pass retries.
-                _log.LogWarning("Pass failed, will retry: {Message}", ex.Message);
+                _log.LogWarning("Event pass failed, will retry: {Message}", ex.Message);
             }
 
             try

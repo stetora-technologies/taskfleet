@@ -18,13 +18,17 @@ public sealed record TaskSnapshot(
     int MissedRuns,
     string? DefinitionXml);
 
-/// <summary>Full list of tasks on one server. Sent every few minutes; the server treats it as the truth.</summary>
+/// <summary>
+/// Full list of tasks on one server. Sent every few minutes; the server treats it as the truth,
+/// unless the agent says it is partial because part of the task tree could not be read.
+/// </summary>
 public sealed record InventoryReport(
     string Server,
     string AgentVersion,
     DateTime SentUtc,
     bool HistoryLogEnabled,
-    List<TaskSnapshot> Tasks);
+    List<TaskSnapshot> Tasks,
+    bool Partial = false);
 
 /// <summary>One record from the Microsoft-Windows-TaskScheduler/Operational event log.</summary>
 public sealed record TaskEvent(

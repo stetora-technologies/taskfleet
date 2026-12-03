@@ -21,12 +21,40 @@ public sealed class TaskInventory
         _log = log;
     }
 
-    public List<TaskSnapshot> Collect()
+    /// <summary>
+    /// Every task the service will show us. Partial is true when any folder or task could not be
+    /// read, so the server knows not to treat what is missing as deleted.
+    /// </summary>
+    public (List<TaskSnapshot> Tasks, bool Partial) Collect()
     {
         var result = new List<TaskSnapshot>();
+        var partial = false;
         using var service = new TaskService();
+        Walk(service.RootFolder, result, ref partial);
+        return (result, partial);
+    }
 
-        foreach (var task in service.AllTasks)
+    // The library's AllTasks walks lazily and one folder it cannot open throws out of the whole
+    // loop. Walking by hand keeps the damage to that folder.
+    private void Walk(TaskFolder folder, List<TaskSnapshot> result, ref bool partial)
+    {
+        if (!_options.IncludeMicrosoftTasks &&
+            folder.Path.TrimEnd('\\').Equals(MicrosoftFolder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            return;
+
+        Microsoft.Win32.TaskScheduler.Task[] tasks;
+        try
+        {
+            tasks = folder.Tasks.ToArray();
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Could not list the tasks in {Folder}", folder.Path);
+            partial = true;
+            tasks = Array.Empty<Microsoft.Win32.TaskScheduler.Task>();
+        }
+
+        foreach (var task in tasks)
         {
             using (task)
             {
@@ -37,13 +65,10 @@ public sealed class TaskInventory
                 }
                 catch (Exception ex)
                 {
-                    _log.LogDebug(ex, "Skipping a task whose path could not be read");
+                    _log.LogWarning(ex, "Skipping a task in {Folder} whose path could not be read", folder.Path);
+                    partial = true;
                     continue;
                 }
-
-                if (!_options.IncludeMicrosoftTasks &&
-                    path.StartsWith(MicrosoftFolder, StringComparison.OrdinalIgnoreCase))
-                    continue;
 
                 try
                 {
@@ -53,11 +78,27 @@ public sealed class TaskInventory
                 {
                     // One unreadable task must not hide the rest of the server.
                     _log.LogWarning(ex, "Could not read task {Path}", path);
+                    partial = true;
                 }
             }
         }
 
-        return result;
+        TaskFolder[] subfolders;
+        try
+        {
+            subfolders = folder.SubFolders.ToArray();
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Could not list the folders under {Folder}", folder.Path);
+            partial = true;
+            return;
+        }
+
+        foreach (var sub in subfolders)
+        {
+            using (sub) Walk(sub, result, ref partial);
+        }
     }
 
     private TaskSnapshot Describe(Microsoft.Win32.TaskScheduler.Task task, string path)

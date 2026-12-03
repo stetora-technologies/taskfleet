@@ -44,6 +44,7 @@ var api = app.MapGroup("/api").AddEndpointFilter(async (context, next) =>
 api.MapPost("/ingest/inventory", (InventoryReport report, Db db) =>
 {
     if (string.IsNullOrWhiteSpace(report.Server)) return Results.BadRequest("Server name is required.");
+    if (report.Tasks is null) return Results.BadRequest("Tasks is required. Send an empty list for a server with no tasks.");
     db.SaveInventory(report);
     return Results.Ok();
 });
@@ -51,6 +52,7 @@ api.MapPost("/ingest/inventory", (InventoryReport report, Db db) =>
 api.MapPost("/ingest/events", (EventBatch batch, Db db) =>
 {
     if (string.IsNullOrWhiteSpace(batch.Server)) return Results.BadRequest("Server name is required.");
+    if (batch.Events is null) return Results.BadRequest("Events is required.");
     return Results.Ok(new { accepted = db.SaveEvents(batch) });
 });
 
