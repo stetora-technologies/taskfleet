@@ -1,5 +1,4 @@
 using System.Diagnostics.Eventing.Reader;
-using System.Globalization;
 using System.Xml.Linq;
 using Microsoft.Extensions.Options;
 using TaskFleet.Shared;
@@ -16,8 +15,6 @@ public sealed class EventTailer
 
     // Events we keep beyond the ones that make up runs: registered, updated, deleted, disabled.
     private static readonly HashSet<int> ChangeEvents = [106, 140, 141, 142];
-
-    private static readonly XNamespace Ns = "http://schemas.microsoft.com/win/2004/08/events/event";
 
     private readonly AgentOptions _options;
     private readonly ILogger<EventTailer> _log;
@@ -111,42 +108,6 @@ public sealed class EventTailer
         return events;
     }
 
-    private TaskEvent? Parse(EventRecord record)
-    {
-        if (record.RecordId is not long recordId || record.TimeCreated is not DateTime created) return null;
-
-        var data = XElement.Parse(record.ToXml())
-            .Descendants(Ns + "Data")
-            .Where(d => d.Attribute("Name") is not null)
-            .GroupBy(d => d.Attribute("Name")!.Value, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First().Value, StringComparer.OrdinalIgnoreCase);
-
-        if (!data.TryGetValue("TaskName", out var taskPath) || string.IsNullOrWhiteSpace(taskPath)) return null;
-
-        if (!_options.IncludeMicrosoftTasks &&
-            taskPath.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        // Task-level events call it InstanceId, action-level events TaskInstanceId.
-        var instance = data.GetValueOrDefault("InstanceId") ?? data.GetValueOrDefault("TaskInstanceId");
-
-        return new TaskEvent(
-            RecordId: recordId,
-            EventId: record.Id,
-            TimeUtc: created.ToUniversalTime(),
-            TaskPath: taskPath,
-            InstanceId: string.IsNullOrWhiteSpace(instance) ? null : instance.Trim('{', '}'),
-            ResultCode: ParseCode(data.GetValueOrDefault("ResultCode")),
-            ActionName: data.GetValueOrDefault("ActionName"),
-            UserContext: data.GetValueOrDefault("UserContext") ?? data.GetValueOrDefault("UserName"));
-    }
-
-    // Result codes are logged as unsigned decimals, e.g. 2147942402 for 0x80070002.
-    private static int? ParseCode(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return null;
-        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
-            return unchecked((int)value);
-        return null;
-    }
+    private TaskEvent? Parse(EventRecord record) =>
+        EventXml.ToTaskEvent(XElement.Parse(record.ToXml()), _options.IncludeMicrosoftTasks);
 }

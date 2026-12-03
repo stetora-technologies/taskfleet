@@ -154,5 +154,125 @@ Check("describe: delay", ScheduleText.Describe("At startup", TimeSpan.FromSecond
 Check("describe: disabled", ScheduleText.Describe("Daily at 14:37", null, null, null, false), "Daily at 14:37 (disabled)");
 Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37", TimeSpan.Zero, TimeSpan.Zero, null, true), "Daily at 14:37");
 
+// Real records from a Windows machine, captured 2026-12-03, with the machine and account names
+// changed. The field names are what the log writes, which is not always what the documentation says.
+{
+    TaskEvent? Parse(string xml, bool microsoft = false) =>
+        EventXml.ToTaskEvent(System.Xml.Linq.XElement.Parse(xml), microsoft);
+
+    // A task whose run-as password had changed: 104 and 101 within a millisecond of each other.
+    const string Logon104 = """
+        <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+          <System><Provider Name='Microsoft-Windows-TaskScheduler' Guid='{de7b24ea-73c8-4a09-985d-5bdadcfa9017}'/>
+            <EventID>104</EventID><Version>0</Version><Level>2</Level><Task>104</Task><Opcode>0</Opcode>
+            <Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-12-03T21:16:09.252759600Z'/>
+            <EventRecordID>1350774</EventRecordID><Correlation ActivityID='{816c326d-3159-4936-985b-e1ff7d2510e7}'/>
+            <Execution ProcessID='1076' ThreadID='16428'/><Channel>Microsoft-Windows-TaskScheduler/Operational</Channel>
+            <Computer>win-test01</Computer><Security UserID='S-1-5-18'/></System>
+          <EventData Name='LogonFailureEvent'><Data Name='UserName'>\Ops\BadLogon</Data>
+            <Data Name='ErrorDescription'>LogonUserExEx</Data><Data Name='ResultCode'>2147943726</Data></EventData>
+        </Event>
+        """;
+    const string Start101 = """
+        <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+          <System><Provider Name='Microsoft-Windows-TaskScheduler' Guid='{de7b24ea-73c8-4a09-985d-5bdadcfa9017}'/>
+            <EventID>101</EventID><Version>0</Version><Level>2</Level><Task>101</Task><Opcode>101</Opcode>
+            <Keywords>0x8000000000000001</Keywords><TimeCreated SystemTime='2026-12-03T21:16:09.253032500Z'/>
+            <EventRecordID>1350775</EventRecordID><Correlation ActivityID='{816c326d-3159-4936-985b-e1ff7d2510e7}'/>
+            <Execution ProcessID='1076' ThreadID='16428'/><Channel>Microsoft-Windows-TaskScheduler/Operational</Channel>
+            <Computer>win-test01</Computer><Security UserID='S-1-5-18'/></System>
+          <EventData Name='TaskStartFailedEvent'><Data Name='TaskName'>\Ops\BadLogon</Data>
+            <Data Name='UserContext'>WIN-TEST01\tftest</Data><Data Name='ResultCode'>2147943726</Data></EventData>
+        </Event>
+        """;
+    // A built-in task, to check the filter.
+    const string Microsoft100 = """
+        <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+          <System><Provider Name='Microsoft-Windows-TaskScheduler' Guid='{de7b24ea-73c8-4a09-985d-5bdadcfa9017}'/>
+            <EventID>100</EventID><Version>0</Version><Level>4</Level><Task>100</Task><Opcode>1</Opcode>
+            <Keywords>0x8000000000000001</Keywords><TimeCreated SystemTime='2026-12-03T21:15:56.019283500Z'/>
+            <EventRecordID>1350772</EventRecordID><Correlation ActivityID='{ffa5de84-d772-43c1-9b8a-1f3278e2249a}'/>
+            <Execution ProcessID='1076' ThreadID='16428'/><Channel>Microsoft-Windows-TaskScheduler/Operational</Channel>
+            <Computer>win-test01</Computer><Security UserID='S-1-5-18'/></System>
+          <EventData Name='TaskStartEvent'><Data Name='TaskName'>\Microsoft\Windows\PI\Secure-Boot-Update</Data>
+            <Data Name='UserContext'>NT AUTHORITY\SYSTEM</Data><Data Name='InstanceId'>{ffa5de84-d772-43c1-9b8a-1f3278e2249a}</Data></EventData>
+        </Event>
+        """;
+    // One clean run of a user's task, start to finish.
+    const string Start100 = """
+        <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+          <System><Provider Name='Microsoft-Windows-TaskScheduler' Guid='{de7b24ea-73c8-4a09-985d-5bdadcfa9017}'/>
+            <EventID>100</EventID><Version>0</Version><Level>4</Level><Task>100</Task><Opcode>1</Opcode>
+            <Keywords>0x8000000000000001</Keywords><TimeCreated SystemTime='2026-12-03T21:09:56.015886200Z'/>
+            <EventRecordID>1350742</EventRecordID><Correlation ActivityID='{eefc8875-7f6b-4efc-a77b-de0970672a70}'/>
+            <Execution ProcessID='1076' ThreadID='19656'/><Channel>Microsoft-Windows-TaskScheduler/Operational</Channel>
+            <Computer>win-test01</Computer><Security UserID='S-1-5-18'/></System>
+          <EventData Name='TaskStartEvent'><Data Name='TaskName'>\User_Feed_Synchronization-{03E3AE93-96AF-4FEE-84FE-3E132EEC85FE}</Data>
+            <Data Name='UserContext'>CORP\denys</Data><Data Name='InstanceId'>{eefc8875-7f6b-4efc-a77b-de0970672a70}</Data></EventData>
+        </Event>
+        """;
+    const string Done102 = """
+        <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+          <System><Provider Name='Microsoft-Windows-TaskScheduler' Guid='{de7b24ea-73c8-4a09-985d-5bdadcfa9017}'/>
+            <EventID>102</EventID><Version>0</Version><Level>4</Level><Task>102</Task><Opcode>2</Opcode>
+            <Keywords>0x8000000000000001</Keywords><TimeCreated SystemTime='2026-12-03T21:10:00.146436500Z'/>
+            <EventRecordID>1350746</EventRecordID><Correlation ActivityID='{eefc8875-7f6b-4efc-a77b-de0970672a70}'/>
+            <Execution ProcessID='1076' ThreadID='19656'/><Channel>Microsoft-Windows-TaskScheduler/Operational</Channel>
+            <Computer>win-test01</Computer><Security UserID='S-1-5-18'/></System>
+          <EventData Name='TaskSuccessEvent'><Data Name='TaskName'>\User_Feed_Synchronization-{03E3AE93-96AF-4FEE-84FE-3E132EEC85FE}</Data>
+            <Data Name='UserContext'>CORP\denys</Data><Data Name='InstanceId'>{eefc8875-7f6b-4efc-a77b-de0970672a70}</Data></EventData>
+        </Event>
+        """;
+
+    var e101 = Parse(Start101);
+    Check("real 101: task path", e101?.TaskPath, @"\Ops\BadLogon");
+    Check("real 101: record id", e101?.RecordId, 1350775L);
+    Check("real 101: time", e101?.TimeUtc, new DateTime(2026, 12, 3, 21, 16, 9, 253, DateTimeKind.Utc).AddTicks(325));
+    Check("real 101: time is UTC", e101?.TimeUtc.Kind, DateTimeKind.Utc);
+    Check("real 101: instance is the correlation id", e101?.InstanceId, "816c326d-3159-4936-985b-e1ff7d2510e7");
+    Check("real 101: result code", e101?.ResultCode, unchecked((int)0x8007052E));
+    Check("real 101: user context", e101?.UserContext, @"WIN-TEST01\tftest");
+
+    var e104 = Parse(Logon104);
+    Check("real 104: task path is in the UserName field", e104?.TaskPath, @"\Ops\BadLogon");
+    Check("real 104: same instance as the 101", e104?.InstanceId, e101?.InstanceId);
+    Check("real 104: no user context", e104?.UserContext, null);
+    Check("real 104: result code", e104?.ResultCode, unchecked((int)0x8007052E));
+
+    if (e101 is not null && e104 is not null)
+    {
+        var pair = Replay(e104, e101);
+        Check("real logon failure: one run for the pair", pair.Count, 1);
+        var run = pair.Values.Single();
+        Check("real logon failure: status", run.Status, RunStatus.Failed);
+        Check("real logon failure: note", run.Note, "Logon failed for the run-as account (0x8007052E)");
+        Check("real logon failure: exit code", run.ExitCode, unchecked((int)0x8007052E));
+        Check("real logon failure: 101 alone says the same", Replay(e101).Values.Single().Note, run.Note);
+    }
+    else
+    {
+        Check("real logon failure: both records parsed", false, true);
+    }
+
+    Check("real 100: built-in task dropped", Parse(Microsoft100), null);
+    Check("real 100: built-in task kept when asked", Parse(Microsoft100, microsoft: true)?.TaskPath, @"\Microsoft\Windows\PI\Secure-Boot-Update");
+
+    var e100 = Parse(Start100);
+    var e102 = Parse(Done102);
+    Check("real 100: instance", e100?.InstanceId, "eefc8875-7f6b-4efc-a77b-de0970672a70");
+    Check("real 102: user context", e102?.UserContext, @"CORP\denys");
+    if (e100 is not null && e102 is not null)
+    {
+        var clean = Replay(e100, e102).Values.Single();
+        Check("real clean run: status", clean.Status, RunStatus.Success);
+        Check("real clean run: started", clean.StartedUtc, new DateTime(2026, 12, 3, 21, 9, 56, 15, DateTimeKind.Utc).AddTicks(8862));
+        Check("real clean run: finished", clean.FinishedUtc, new DateTime(2026, 12, 3, 21, 10, 0, 146, DateTimeKind.Utc).AddTicks(4365));
+    }
+    else
+    {
+        Check("real clean run: both records parsed", false, true);
+    }
+}
+
 Console.WriteLine(failures == 0 ? $"All {checks} checks passed." : $"{failures} of {checks} checks failed.");
 return failures == 0 ? 0 : 1;

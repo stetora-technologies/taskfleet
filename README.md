@@ -139,7 +139,7 @@ redeploying agents. `RunReducer` in `TaskFleet.Shared` holds the rules:
 | 201 | Action finished with an exit code | Non-zero marks the run failed |
 | 102 | Task completed | Success if nothing failed before it |
 | 101, 103, 202, 203 | Task or action failed to start, or failed | Failed |
-| 104 | Logon failure | Failed |
+| 104 | Logon failure, logged next to the 101 of the same attempt | Failed, in the same run as the 101 |
 | 111 | Stopped by a user | Stopped |
 | 329 | Stopped on its time limit | Timed out |
 | 153 | Missed its scheduled start | Missed |
@@ -147,21 +147,26 @@ redeploying agents. `RunReducer` in `TaskFleet.Shared` holds the rules:
 
 The first problem on a run sticks: later events never turn a failed run back into a success.
 
+Event 104 is the odd one. It has no task name field and no instance id: the task path is in a field
+called `UserName`, and the only link to the 101 is the correlation id in the record header. The
+parser takes both from there.
+
 ## Status of this code
 
 Early. One server and one agent have run together, on one Windows machine, for one evening.
 
-Checked: the run-building rules and the schedule wording (60 checks in `tests`), the server's
+Checked: the run-building rules and the schedule wording (83 checks in `tests`), the server's
 API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
 on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
 and the dashboard showed one real failure that Task Scheduler itself reported as "completed".
-The install scripts have been run once each.
+Records from that machine's log, including a real logon failure, are in the checks. The install
+scripts have been run once each.
 
 Not yet checked:
 
 - More than one agent at a time, and servers with thousands of tasks or a very busy task log.
-- Logon-failure and missed-start events (104 and 153) on a real server. The rules for them are
-  in `RunReducer`, but no such event has come through yet.
+- Missed-start events (153) on a real server. The rule is in `RunReducer`, but no such event has
+  come through yet.
 - Windows Server editions. The one machine so far was a desktop Windows VM.
 - Non-English Windows. The schedule text is built from each trigger's fields rather than the
   system's wording, which should make it read the same everywhere, but nobody has looked.

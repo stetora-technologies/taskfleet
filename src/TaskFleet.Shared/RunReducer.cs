@@ -45,6 +45,9 @@ public static class RunReducer
     public const int InstanceAlreadyRunning = 322;
     public const int StoppedOnTimeout = 329;
 
+    // What 101 carries when the run-as password no longer matches: ERROR_LOGON_FAILURE as an HRESULT.
+    public const int LogonFailureCode = unchecked((int)0x8007052E);
+
     private static readonly HashSet<int> RunEvents =
     [
         TaskStarted, TaskStartFailed, TaskCompleted, ActionStartFailed, LogonFailure, TaskTerminated,
@@ -54,11 +57,9 @@ public static class RunReducer
 
     // These events describe a launch that never became an instance. Any instance id they carry
     // belongs to a different run (322 names the instance that was already running), so each one
-    // gets a run of its own.
-    private static readonly HashSet<int> StandaloneEvents =
-    [
-        TaskStartFailed, LogonFailure, MissedSchedule, InstanceAlreadyRunning,
-    ];
+    // gets a run of its own. 101 and 104 are not here: they arrive as a pair for one attempt, with
+    // the same correlation id, and belong in one run.
+    private static readonly HashSet<int> StandaloneEvents = [MissedSchedule, InstanceAlreadyRunning];
 
     public static bool AffectsRuns(int eventId) => RunEvents.Contains(eventId);
 
@@ -97,7 +98,8 @@ public static class RunReducer
                     : run with { FinishedUtc = run.FinishedUtc ?? e.TimeUtc };
 
             case TaskStartFailed:
-                return Fail(run, e, RunStatus.Failed, "Task failed to start");
+                return Fail(run, e, RunStatus.Failed,
+                    e.ResultCode == LogonFailureCode ? "Logon failed for the run-as account" : "Task failed to start");
             case ActionStartFailed:
             case ActionFailedToStart:
                 return Fail(run, e, RunStatus.Failed, "Action failed to start");
