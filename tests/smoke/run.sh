@@ -1,17 +1,34 @@
 #!/bin/bash
-# Builds the server, starts it on a spare port with a throwaway key and an empty database, runs
-# smoke.sh against it, stops it. Exit code is the probe result. Needs curl and jq.
+# Builds the server and runs the probes against it across four starts: without alerts, with
+# alerts and the webhook sink down, with the sink up, and with a one-minute quiet threshold.
+# Exit code is the probe result. Needs curl, jq and python3. Set MAILPIT_HOST to a Mailpit on
+# 1025/8025 for the email checks; without it they are skipped.
 set -eu
 cd "$(dirname "$0")/../.."
 export KEY=${KEY:-smoke-test-key-0123456789abcdef}
 PORT=${PORT:-5089}
+SINK_PORT=${SINK_PORT:-5090}
 export BASE="http://127.0.0.1:$PORT"
 OUT=$(mktemp -d)
+export SINK_FILE="$OUT/hooks.jsonl"
+SERVER=; SINK=; LOG=
 
 dotnet build src/TaskFleet.Server -c Release -o "$OUT/server" > "$OUT/build.log" || { cat "$OUT/build.log"; exit 1; }
 
 export INGEST_KEY=${INGEST_KEY:-ingest-key-for-agents-0123456789}
 export DASHBOARD_KEY=${DASHBOARD_KEY:-dashboard-key-for-people-0123456789}
+KEYS=(--TaskFleet:ApiKey="$KEY" --TaskFleet:IngestKey="$INGEST_KEY" --TaskFleet:DashboardKey="$DASHBOARD_KEY")
+ALERTS=(--TaskFleet:WebhookUrl="http://127.0.0.1:$SINK_PORT/hook" --TaskFleet:AlertTickSeconds=1 --TaskFleet:PublicUrl=http://taskfleet.example)
+
+trap 'kill $SERVER $SINK 2>/dev/null; wait 2>/dev/null; rm -rf "$OUT"' EXIT
+
+start_server() {
+  dotnet "$OUT/server/TaskFleet.Server.dll" "${KEYS[@]}" --TaskFleet:DatabasePath="$OUT/taskfleet.db" --Urls="$BASE" "$@" > "$LOG" 2>&1 &
+  SERVER=$!
+  for _ in $(seq 1 40); do grep -q "Now listening" "$LOG" && break; sleep 0.5; done
+  grep -q "Now listening" "$LOG" || { echo "server did not start:"; cat "$LOG"; exit 1; }
+}
+stop_server() { kill $SERVER; wait $SERVER 2>/dev/null || true; SERVER=; }
 
 # A server with a key for agents but none for people must refuse to start and say why.
 if dotnet "$OUT/server/TaskFleet.Server.dll" --TaskFleet:IngestKey="$INGEST_KEY" --Urls="$BASE" \
@@ -21,14 +38,30 @@ fi
 grep -q "DashboardKey" "$OUT/refuse.log" && echo "PASS refuses to start without a dashboard key" \
   || { echo "FAIL refusal message does not name DashboardKey:"; tail -5 "$OUT/refuse.log"; exit 1; }
 
-dotnet "$OUT/server/TaskFleet.Server.dll" \
-  --TaskFleet:ApiKey="$KEY" --TaskFleet:IngestKey="$INGEST_KEY" --TaskFleet:DashboardKey="$DASHBOARD_KEY" \
-  --TaskFleet:DatabasePath="$OUT/taskfleet.db" --Urls="$BASE" \
-  > "$OUT/server.log" 2>&1 &
-SERVER=$!
-trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; rm -rf "$OUT"' EXIT
-
-for _ in $(seq 1 40); do grep -q "Now listening" "$OUT/server.log" && break; sleep 0.5; done
-grep -q "Now listening" "$OUT/server.log" || { echo "server did not start:"; cat "$OUT/server.log"; exit 1; }
-
+# 1. No alerts configured: the probes. Incidents are recorded, nobody is told.
+LOG="$OUT/server1.log"; start_server
 tests/smoke/smoke.sh
+stop_server
+
+# 2. Alerts on, sink down. The task already failing is noted, not announced.
+LOG="$OUT/server2.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
+for _ in $(seq 1 20); do grep -q "already failing" "$LOG" && break; sleep 0.5; done
+grep -q "1 already failing" "$LOG" && echo "PASS first start with alerts notes the failing task quietly" \
+  || { echo "FAIL seeding line missing:"; grep -i alert "$LOG" || true; exit 1; }
+tests/smoke/alerts.sh ingest
+# The first webhook attempt must be on record before the restart: that is what proves the retry survives it.
+for _ in $(seq 1 40); do grep -q "not delivered, attempt 1" "$LOG" && break; sleep 0.5; done
+grep -q "not delivered, attempt 1" "$LOG" && echo "PASS first webhook attempt recorded before the restart" \
+  || { echo "FAIL no failed attempt in the log:"; grep -i alert "$LOG" || true; exit 1; }
+stop_server
+
+# 3. Sink up, server back: the queue drains in order, nothing twice.
+python3 tests/smoke/sink.py "$SINK_PORT" "$SINK_FILE" & SINK=$!
+LOG="$OUT/server3.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
+tests/smoke/alerts.sh restarted
+stop_server
+
+# 4. One-minute threshold: the first server goes quiet, then reports again.
+LOG="$OUT/server4.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=1
+tests/smoke/alerts.sh quiet
+stop_server

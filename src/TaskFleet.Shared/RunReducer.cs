@@ -156,7 +156,7 @@ public static class TaskHealth
     // Values of "last run result" that are states, not failures.
     private const int SchedSTaskReady = 0x41300;
     private const int SchedSTaskRunning = 0x41301;
-    private const int SchedSTaskHasNotRun = 0x41303;
+    public const int HasNotRun = 0x41303;
     private const int SchedSTaskQueued = 0x41325;
 
     /// <param name="lastRunStatus">Status of the most recent run built from events, if any.</param>
@@ -177,7 +177,7 @@ public static class TaskHealth
 
         return lastResult switch
         {
-            null or SchedSTaskHasNotRun => NeverRun,
+            null or HasNotRun => NeverRun,
             0 or SchedSTaskReady or SchedSTaskQueued => Ok,
             SchedSTaskRunning => Running,
             _ => Failing,

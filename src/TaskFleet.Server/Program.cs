@@ -21,6 +21,8 @@ var dbPath = Path.IsPathRooted(settings.DatabasePath)
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton(new Db(dbPath));
 builder.Services.AddHostedService<Pruner>();
+builder.Services.AddSingleton(Channels.From(settings));
+builder.Services.AddHostedService<Alerter>();
 
 var app = builder.Build();
 

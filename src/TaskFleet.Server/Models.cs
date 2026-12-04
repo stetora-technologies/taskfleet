@@ -1,3 +1,6 @@
+using System.Text.Json;
+using TaskFleet.Shared;
+
 namespace TaskFleet.Server;
 
 public sealed class ServerSettings
@@ -19,6 +22,18 @@ public sealed class ServerSettings
 
     /// <summary>An agent silent for longer than this is quiet. Keep it above the agents' inventory interval.</summary>
     public int QuietAfterMinutes { get; set; } = 15;
+
+    /// <summary>Address of the dashboard as people reach it, for links in alerts. Empty means no links.</summary>
+    public string PublicUrl { get; set; } = "";
+
+    /// <summary>Alerts are POSTed here as JSON. Empty means no webhook.</summary>
+    public string WebhookUrl { get; set; } = "";
+
+    /// <summary>How often alerts are built and sent. The smoke script turns it down; nobody else needs to.</summary>
+    public int AlertTickSeconds { get; set; } = 30;
+
+    public bool WebhookConfigured => !string.IsNullOrWhiteSpace(WebhookUrl);
+    public bool AlertsEnabled => WebhookConfigured;
 }
 
 public sealed record ServerInfo(
@@ -62,3 +77,18 @@ public sealed record TaskDetail(
     string? Author,
     string? DefinitionXml,
     List<RunRow> Runs);
+
+public sealed record AlertRow(long Id, string Kind, string Subject, string Body, string Json);
+
+/// <summary>What an alert is about, before it has a row.</summary>
+public sealed record AlertFacts(string Kind, long ServerId, string Server, string? TaskPath, long? IncidentId,
+    string? Note, int? ExitCode, DateTime TimeUtc, string? Url)
+{
+    /// <summary>The webhook payload. `text` carries subject and body for receivers that show one string.</summary>
+    public string ToJson(long id, AlertContent content) => JsonSerializer.Serialize(new
+    {
+        id, kind = Kind, text = content.Subject + "\n" + content.Body, server = Server,
+        task = TaskPath is null ? null : AlertText.Name(TaskPath), path = TaskPath,
+        note = Note, exitCode = ExitCode, timeUtc = TimeUtc, url = Url,
+    });
+}

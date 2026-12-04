@@ -18,7 +18,9 @@ public sealed class Db
             name            TEXT NOT NULL UNIQUE COLLATE NOCASE,
             agent_version   TEXT,
             last_seen_utc   TEXT,
-            history_enabled INTEGER NOT NULL DEFAULT 1
+            history_enabled INTEGER NOT NULL DEFAULT 1,
+            quiet_since_utc TEXT,
+            first_seen_utc  TEXT
         );
 
         CREATE TABLE IF NOT EXISTS tasks (
@@ -72,6 +74,58 @@ public sealed class Db
 
         CREATE INDEX IF NOT EXISTS ix_runs_task ON runs (server_id, task_path, started_utc DESC);
         CREATE INDEX IF NOT EXISTS ix_events_time ON events (time_utc);
+
+        -- One open incident per task: opened by the first failing run, closed by the next success.
+        CREATE TABLE IF NOT EXISTS incidents (
+            id            INTEGER PRIMARY KEY,
+            server_id     INTEGER NOT NULL,
+            task_path     TEXT NOT NULL COLLATE NOCASE,
+            opened_run_id INTEGER,
+            opened_utc    TEXT NOT NULL,
+            opened_note   TEXT,
+            closed_run_id INTEGER,
+            closed_utc    TEXT,
+            closed_reason TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS ix_incidents_open ON incidents (server_id, task_path) WHERE closed_utc IS NULL;
+        CREATE INDEX IF NOT EXISTS ix_incidents_task ON incidents (server_id, task_path, closed_utc);
+
+        -- Every open and close, in the order recorded: the queue the Alerter works through. Ids are
+        -- never reused. alert_id 0 means noted and never announced: seeded, or from before enrolment.
+        CREATE TABLE IF NOT EXISTS transitions (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            incident_id INTEGER NOT NULL,
+            side        TEXT NOT NULL,
+            alert_id    INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS alerts (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind        TEXT NOT NULL,
+            server_id   INTEGER NOT NULL,
+            task_path   TEXT,
+            incident_id INTEGER,
+            created_utc TEXT NOT NULL,
+            subject     TEXT NOT NULL,
+            body        TEXT NOT NULL,
+            json        TEXT NOT NULL
+        );
+
+        -- One row per alert and channel. sent_utc set means delivered; never pruned before that.
+        CREATE TABLE IF NOT EXISTS deliveries (
+            alert_id     INTEGER NOT NULL,
+            channel      TEXT NOT NULL,
+            sent_utc     TEXT,
+            attempts     INTEGER NOT NULL DEFAULT 0,
+            last_error   TEXT,
+            next_try_utc TEXT,
+            PRIMARY KEY (alert_id, channel)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        ) WITHOUT ROWID;
         """;
 
     private const string TaskColumns = """
@@ -101,6 +155,15 @@ public sealed class Db
         using var con = Open();
         using var cmd = Command(con, null, Schema);
         cmd.ExecuteNonQuery();
+
+        // v0.1 databases predate these columns, and SQLite has no ADD COLUMN IF NOT EXISTS. Servers
+        // from before the column have no enrolment time, which reads as "long ago": nothing is quiet.
+        foreach (var column in new[] { "quiet_since_utc", "first_seen_utc" })
+        {
+            using var check = Command(con, null, "SELECT COUNT(*) FROM pragma_table_info('servers') WHERE name = $name", ("$name", column));
+            if ((long)check.ExecuteScalar()! == 0)
+                Exec(con, null, $"ALTER TABLE servers ADD COLUMN {column} TEXT");
+        }
     }
 
     // ---- writes ----
@@ -115,8 +178,8 @@ public sealed class Db
 
             long serverId;
             using (var cmd = Command(con, tx, """
-                INSERT INTO servers (name, agent_version, last_seen_utc, history_enabled)
-                VALUES ($name, $version, $seen, $history)
+                INSERT INTO servers (name, agent_version, last_seen_utc, history_enabled, first_seen_utc)
+                VALUES ($name, $version, $seen, $history, $seen)
                 ON CONFLICT (name) DO UPDATE SET
                     agent_version = excluded.agent_version,
                     last_seen_utc = excluded.last_seen_utc,
@@ -128,6 +191,7 @@ public sealed class Db
             {
                 serverId = (long)cmd.ExecuteScalar()!;
             }
+            var firstSeen = FirstSeen(con, tx, serverId);
 
             // A complete report is the full truth for this server: anything not in it no longer
             // exists. A partial one only adds and updates.
@@ -140,6 +204,7 @@ public sealed class Db
 
             foreach (var t in report.Tasks)
             {
+                var before = report.HistoryLogEnabled ? null : StoredResult(con, tx, serverId, t.Path);
                 using var cmd = Command(con, tx, """
                     INSERT INTO tasks (server_id, path, name, enabled, state, run_as, author, actions, triggers,
                                        last_run_utc, last_result, next_run_utc, missed_runs, definition_xml,
@@ -160,7 +225,16 @@ public sealed class Db
                     ("$nextRun", Iso(t.NextRunUtc)), ("$missed", t.MissedRuns), ("$xml", t.DefinitionXml),
                     ("$now", now));
                 cmd.ExecuteNonQuery();
+                if (!report.HistoryLogEnabled) TrackFromLastResult(con, tx, serverId, t, before, firstSeen);
             }
+
+            // A task that is gone, disabled or reset to "has not run" ends its incident without a word.
+            Exec(con, tx, """
+                UPDATE incidents SET closed_utc = $now, closed_reason = 'cleared'
+                WHERE server_id = $server AND closed_utc IS NULL AND task_path IN (
+                    SELECT path FROM tasks WHERE server_id = $server
+                    AND (present = 0 OR enabled = 0 OR last_result = $notRun))
+                """, ("$now", now), ("$server", serverId), ("$notRun", TaskHealth.HasNotRun));
 
             tx.Commit();
         }
@@ -177,7 +251,7 @@ public sealed class Db
 
             long serverId;
             using (var cmd = Command(con, tx, """
-                INSERT INTO servers (name, last_seen_utc) VALUES ($name, $seen)
+                INSERT INTO servers (name, last_seen_utc, first_seen_utc) VALUES ($name, $seen, $seen)
                 ON CONFLICT (name) DO UPDATE SET last_seen_utc = excluded.last_seen_utc
                 RETURNING id
                 """,
@@ -185,6 +259,7 @@ public sealed class Db
             {
                 serverId = (long)cmd.ExecuteScalar()!;
             }
+            var firstSeen = FirstSeen(con, tx, serverId);
 
             foreach (var e in batch.Events.OrderBy(x => x.TimeUtc).ThenBy(x => x.RecordId))
             {
@@ -210,7 +285,9 @@ public sealed class Db
                 var key = RunReducer.KeyFor(e);
                 var current = LoadRun(con, tx, serverId, key);
                 var next = RunReducer.Apply(current, e);
-                if (next is not null && next != current) SaveRun(con, tx, serverId, next);
+                if (next is null || next == current) continue;
+                var runId = SaveRun(con, tx, serverId, next);
+                if (next.Status != current?.Status) TrackIncident(con, tx, serverId, next, runId, current?.Status, firstSeen);
             }
 
             tx.Commit();
@@ -230,6 +307,16 @@ public sealed class Db
                 cmd.ExecuteNonQuery();
             using (var cmd = Command(con, null, "DELETE FROM events WHERE time_utc < $cutoff", ("$cutoff", eventCutoff)))
                 cmd.ExecuteNonQuery();
+
+            // Alerts go with the runs they describe; a delivery that never went out keeps its alert,
+            // and an incident keeps its rows while anything about it is still queued.
+            Exec(con, null, "DELETE FROM deliveries WHERE sent_utc IS NOT NULL AND alert_id IN (SELECT id FROM alerts WHERE created_utc < $cutoff)", ("$cutoff", runCutoff));
+            Exec(con, null, "DELETE FROM alerts WHERE created_utc < $cutoff AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.alert_id = alerts.id)", ("$cutoff", runCutoff));
+            Exec(con, null, """
+                DELETE FROM incidents WHERE closed_utc IS NOT NULL AND closed_utc < $cutoff
+                AND NOT EXISTS (SELECT 1 FROM transitions x WHERE x.incident_id = incidents.id AND x.alert_id IS NULL)
+                """, ("$cutoff", runCutoff));
+            Exec(con, null, "DELETE FROM transitions WHERE incident_id NOT IN (SELECT id FROM incidents)");
         }
     }
 
@@ -246,7 +333,7 @@ public sealed class Db
             r.GetString(4), Int(r, 5), Text(r, 6));
     }
 
-    private static void SaveRun(SqliteConnection con, SqliteTransaction tx, long serverId, RunRecord run)
+    private static long SaveRun(SqliteConnection con, SqliteTransaction tx, long serverId, RunRecord run)
     {
         using var cmd = Command(con, tx, """
             INSERT INTO runs (server_id, task_path, run_key, started_utc, finished_utc, status, exit_code, note)
@@ -254,11 +341,317 @@ public sealed class Db
             ON CONFLICT (server_id, run_key) DO UPDATE SET
                 started_utc = excluded.started_utc, finished_utc = excluded.finished_utc,
                 status = excluded.status, exit_code = excluded.exit_code, note = excluded.note
+            RETURNING id
             """,
             ("$server", serverId), ("$path", run.TaskPath), ("$key", run.RunKey),
             ("$started", Iso(run.StartedUtc)), ("$finished", Iso(run.FinishedUtc)),
             ("$status", run.Status), ("$exit", run.ExitCode), ("$note", run.Note));
-        cmd.ExecuteNonQuery();
+        return (long)cmd.ExecuteScalar()!;
+    }
+
+    // ---- incidents ----
+
+    // Runs the incident rule on a change of run status, inside the run's own transaction.
+    private static void TrackIncident(SqliteConnection con, SqliteTransaction tx, long serverId, RunRecord run, long runId,
+        string? previousStatus, DateTime firstSeen)
+    {
+        var open = FindOpenIncident(con, tx, serverId, run.TaskPath);
+        switch (Incidents.Decide(previousStatus, run.Status, run.StartedUtc, open?.OpenedUtc, LastSuccessUtc(con, tx, serverId, run.TaskPath)))
+        {
+            case IncidentChange.Open:
+                var opened = OpenIncident(con, tx, serverId, run.TaskPath, runId, run.StartedUtc, run.Note);
+                Transition(con, tx, opened, "open", run.StartedUtc < firstSeen);
+                break;
+            case IncidentChange.Close:
+                CloseIncident(con, tx, open!.Value.Id, runId, run.StartedUtc);
+                Transition(con, tx, open.Value.Id, "close", run.StartedUtc < firstSeen);
+                break;
+        }
+    }
+
+    // Without run history, "last run result" is all there is: a new value with a newer run time
+    // opens or closes the incident, anything else is noise. A disabled task recovers nothing; the
+    // sweep after the loop clears it.
+    private static void TrackFromLastResult(SqliteConnection con, SqliteTransaction tx, long serverId, TaskSnapshot t,
+        (int? Result, DateTime? RunUtc)? before, DateTime firstSeen)
+    {
+        if (!t.Enabled || t.LastResult is not int result || t.LastRunUtc is not DateTime at) return;
+        if (before is { } b && (b.Result == result || (b.RunUtc is DateTime seen && at <= seen))) return;
+
+        var open = FindOpenIncident(con, tx, serverId, t.Path);
+        if (result == 0 && open is { } o)
+        {
+            CloseIncident(con, tx, o.Id, null, at);
+            Transition(con, tx, o.Id, "close", at < firstSeen);
+        }
+        else if (open is null && TaskHealth.Compute(true, null, null, result) == TaskHealth.Failing)
+        {
+            var opened = OpenIncident(con, tx, serverId, t.Path, null, at, "Last run result " + RunReducer.FormatCode(result));
+            Transition(con, tx, opened, "open", at < firstSeen);
+        }
+    }
+
+    private static long OpenIncident(SqliteConnection con, SqliteTransaction tx, long serverId, string path, long? runId, DateTime at, string? note)
+    {
+        using var cmd = Command(con, tx,
+            "INSERT INTO incidents (server_id, task_path, opened_run_id, opened_utc, opened_note) VALUES ($server, $path, $run, $at, $note) RETURNING id",
+            ("$server", serverId), ("$path", path), ("$run", runId), ("$at", Iso(at)), ("$note", note));
+        return (long)cmd.ExecuteScalar()!;
+    }
+
+    private static void CloseIncident(SqliteConnection con, SqliteTransaction tx, long id, long? runId, DateTime at) =>
+        Exec(con, tx, "UPDATE incidents SET closed_run_id = $run, closed_utc = $at, closed_reason = 'recovered' WHERE id = $id",
+            ("$run", runId), ("$at", Iso(at)), ("$id", id));
+
+    // Queues the change for the Alerter. Runs from before the server was enrolled are old news.
+    private static void Transition(SqliteConnection con, SqliteTransaction tx, long incidentId, string side, bool quiet) =>
+        Exec(con, tx, "INSERT INTO transitions (incident_id, side, alert_id) VALUES ($incident, $side, $alert)",
+            ("$incident", incidentId), ("$side", side), ("$alert", quiet ? 0 : (int?)null));
+
+    private static (long Id, DateTime OpenedUtc)? FindOpenIncident(SqliteConnection con, SqliteTransaction tx, long serverId, string path)
+    {
+        using var cmd = Command(con, tx, "SELECT id, opened_utc FROM incidents WHERE server_id = $server AND task_path = $path AND closed_utc IS NULL",
+            ("$server", serverId), ("$path", path));
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? (r.GetInt64(0), ParseIso(r.GetString(1))) : null;
+    }
+
+    // From the runs, not the incidents: a success that closed nothing still makes an older failure stale.
+    private static DateTime? LastSuccessUtc(SqliteConnection con, SqliteTransaction tx, long serverId, string path)
+    {
+        using var cmd = Command(con, tx, "SELECT MAX(started_utc) FROM runs WHERE server_id = $server AND task_path = $path AND status = 'success'",
+            ("$server", serverId), ("$path", path));
+        return cmd.ExecuteScalar() is string s ? ParseIso(s) : null;
+    }
+
+    private static DateTime FirstSeen(SqliteConnection con, SqliteTransaction tx, long serverId)
+    {
+        using var cmd = Command(con, tx, "SELECT first_seen_utc FROM servers WHERE id = $id", ("$id", serverId));
+        return cmd.ExecuteScalar() is string s ? ParseIso(s) : DateTime.MinValue;
+    }
+
+    private static (int? Result, DateTime? RunUtc)? StoredResult(SqliteConnection con, SqliteTransaction tx, long serverId, string path)
+    {
+        using var cmd = Command(con, tx, "SELECT last_result, last_run_utc FROM tasks WHERE server_id = $server AND path = $path",
+            ("$server", serverId), ("$path", path));
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? (Int(r, 0), Date(r, 1)) : null;
+    }
+
+    // ---- alerts ----
+
+    /// <summary>
+    /// The first start with alerting on: what is already failing or quiet is noted without an alert,
+    /// so switching alerts on announces nothing old. Returns null when done before.
+    /// </summary>
+    public (int Failing, int Quiet)? InitializeAlerts(TimeSpan quietAfter)
+    {
+        lock (_writeLock)
+        {
+            using var con = Open();
+            using var tx = con.BeginTransaction();
+            using (var cmd = Command(con, tx, "SELECT COUNT(*) FROM meta WHERE key = 'alerts_initialized_utc'"))
+                if ((long)cmd.ExecuteScalar()! > 0) return null;
+
+            // Tasks failing before incidents existed get one now. Nothing is queued for them.
+            Exec(con, tx, """
+                INSERT INTO incidents (server_id, task_path, opened_run_id, opened_utc, opened_note)
+                SELECT t.server_id, t.path, r.id, r.started_utc, r.note
+                FROM tasks t
+                JOIN runs r ON r.id = (
+                    SELECT r2.id FROM runs r2
+                    WHERE r2.server_id = t.server_id AND r2.task_path = t.path AND r2.status <> 'skipped'
+                    ORDER BY r2.started_utc DESC LIMIT 1)
+                WHERE t.present = 1 AND t.enabled = 1
+                  AND r.status IN ('failed', 'terminated', 'timed_out', 'missed')
+                  AND NOT EXISTS (SELECT 1 FROM incidents i
+                                  WHERE i.server_id = t.server_id AND i.task_path = t.path AND i.closed_utc IS NULL)
+                """);
+
+            // Servers without history have no runs; their last result is the only evidence.
+            var noHistory = new List<(long ServerId, string Path, DateTime? At, int Result)>();
+            using (var cmd = Command(con, tx, """
+                SELECT t.server_id, t.path, t.last_run_utc, t.last_result
+                FROM tasks t JOIN servers s ON s.id = t.server_id
+                WHERE s.history_enabled = 0 AND t.present = 1 AND t.enabled = 1 AND t.last_result IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM incidents i
+                                  WHERE i.server_id = t.server_id AND i.task_path = t.path AND i.closed_utc IS NULL)
+                """))
+            using (var r = cmd.ExecuteReader())
+                while (r.Read()) noHistory.Add((r.GetInt64(0), r.GetString(1), Date(r, 2), Int(r, 3)!.Value));
+            foreach (var (serverId, path, at, result) in noHistory)
+                if (TaskHealth.Compute(true, null, null, result) == TaskHealth.Failing)
+                    OpenIncident(con, tx, serverId, path, null, at ?? DateTime.UtcNow, "Last run result " + RunReducer.FormatCode(result));
+
+            // Whatever was queued before this moment is old news.
+            Exec(con, tx, "UPDATE transitions SET alert_id = 0 WHERE alert_id IS NULL");
+
+            int failing;
+            using (var cmd = Command(con, tx, "SELECT COUNT(*) FROM incidents WHERE closed_utc IS NULL"))
+                failing = (int)(long)cmd.ExecuteScalar()!;
+            var quiet = Exec(con, tx, "UPDATE servers SET quiet_since_utc = last_seen_utc WHERE quiet_since_utc IS NULL AND last_seen_utc < $cutoff",
+                ("$cutoff", Iso(DateTime.UtcNow - quietAfter)));
+            Exec(con, tx, "INSERT INTO meta (key, value) VALUES ('alerts_initialized_utc', $now)", ("$now", Iso(DateTime.UtcNow)));
+            tx.Commit();
+            return (failing, quiet);
+        }
+    }
+
+    /// <summary>
+    /// Builds the alerts for queued transitions and for agents gone quiet or back, with one delivery
+    /// row per channel, each alert in its own transaction. Returns their subjects, for the log.
+    /// </summary>
+    public List<string> MaterializeAlerts(string[] channels, string publicUrl, TimeSpan quietAfter)
+    {
+        var subjects = new List<string>();
+        var now = DateTime.UtcNow;
+        lock (_writeLock)
+        {
+            using var con = Open();
+
+            // Transitions in the order they were recorded, so a task that failed, recovered and
+            // failed again reads that way. The time is when the run finished, or started if it never
+            // did, or the last result's time on a server without history.
+            var queued = new List<(long TransitionId, AlertContent Content, AlertFacts Facts)>();
+            using (var cmd = Command(con, null, """
+                SELECT x.id, x.side, i.id, i.server_id, s.name, i.task_path, i.opened_utc, i.opened_note, i.closed_utc,
+                       ro.finished_utc, ro.started_utc, ro.note, ro.exit_code, rc.finished_utc, t.id
+                FROM transitions x
+                JOIN incidents i ON i.id = x.incident_id
+                JOIN servers s ON s.id = i.server_id
+                LEFT JOIN runs ro ON ro.id = i.opened_run_id
+                LEFT JOIN runs rc ON rc.id = i.closed_run_id
+                LEFT JOIN tasks t ON t.server_id = i.server_id AND t.path = i.task_path
+                WHERE x.alert_id IS NULL
+                ORDER BY x.id LIMIT 100
+                """))
+            using (var r = cmd.ExecuteReader())
+            {
+                while (r.Read())
+                {
+                    var server = r.GetString(4);
+                    var path = r.GetString(5);
+                    var link = Link(publicUrl, r.IsDBNull(14) ? null : r.GetInt64(14));
+                    var failedAt = Date(r, 9) ?? Date(r, 10) ?? Date(r, 6)!.Value;
+                    if (r.GetString(1) == "open")
+                    {
+                        var note = Text(r, 11) ?? Text(r, 7);
+                        queued.Add((r.GetInt64(0), AlertText.TaskFailing(server, path, failedAt, note, link),
+                            new AlertFacts(AlertKind.TaskFailing, r.GetInt64(3), server, path, r.GetInt64(2), note, Int(r, 12), failedAt, link)));
+                    }
+                    else
+                    {
+                        var at = Date(r, 13) ?? Date(r, 8)!.Value;
+                        queued.Add((r.GetInt64(0), AlertText.TaskRecovered(server, path, at, failedAt, link),
+                            new AlertFacts(AlertKind.TaskRecovered, r.GetInt64(3), server, path, r.GetInt64(2), null, null, at, link)));
+                    }
+                }
+            }
+            foreach (var (transitionId, content, facts) in queued)
+            {
+                using var tx = con.BeginTransaction();
+                var id = InsertAlert(con, tx, facts, content, channels, now);
+                Exec(con, tx, "UPDATE transitions SET alert_id = $alert WHERE id = $id", ("$alert", id), ("$id", transitionId));
+                tx.Commit();
+                subjects.Add(content.Subject);
+            }
+
+            // Agents gone quiet, then agents back. quiet_since_utc holds the last report seen when
+            // silence was noticed, so a newer last_seen_utc means the agent is reporting again.
+            var gone = new List<(long Id, string Name, DateTime LastSeen)>();
+            using (var cmd = Command(con, null,
+                "SELECT id, name, last_seen_utc FROM servers WHERE quiet_since_utc IS NULL AND last_seen_utc IS NOT NULL AND last_seen_utc < $cutoff ORDER BY name",
+                ("$cutoff", Iso(now - quietAfter))))
+            using (var r = cmd.ExecuteReader())
+                while (r.Read()) gone.Add((r.GetInt64(0), r.GetString(1), Date(r, 2)!.Value));
+            foreach (var (id, name, lastSeen) in gone)
+            {
+                var content = AlertText.AgentQuiet(name, lastSeen, now);
+                using var tx = con.BeginTransaction();
+                InsertAlert(con, tx, new AlertFacts(AlertKind.AgentQuiet, id, name, null, null, null, null, lastSeen, null), content, channels, now);
+                Exec(con, tx, "UPDATE servers SET quiet_since_utc = $seen WHERE id = $id", ("$seen", Iso(lastSeen)), ("$id", id));
+                tx.Commit();
+                subjects.Add(content.Subject);
+            }
+
+            var back = new List<(long Id, string Name, DateTime QuietSince)>();
+            using (var cmd = Command(con, null,
+                "SELECT id, name, quiet_since_utc FROM servers WHERE quiet_since_utc IS NOT NULL AND last_seen_utc > quiet_since_utc ORDER BY name"))
+            using (var r = cmd.ExecuteReader())
+                while (r.Read()) back.Add((r.GetInt64(0), r.GetString(1), Date(r, 2)!.Value));
+            foreach (var (id, name, quietSince) in back)
+            {
+                var content = AlertText.AgentBack(name, quietSince, now);
+                using var tx = con.BeginTransaction();
+                InsertAlert(con, tx, new AlertFacts(AlertKind.AgentBack, id, name, null, null, null, null, now, null), content, channels, now);
+                Exec(con, tx, "UPDATE servers SET quiet_since_utc = NULL WHERE id = $id", ("$id", id));
+                tx.Commit();
+                subjects.Add(content.Subject);
+            }
+        }
+        return subjects;
+    }
+
+    private static string? Link(string publicUrl, long? taskId) =>
+        string.IsNullOrWhiteSpace(publicUrl) || taskId is null ? null : $"{publicUrl.TrimEnd('/')}/#task={taskId}";
+
+    private static long InsertAlert(SqliteConnection con, SqliteTransaction tx, AlertFacts facts, AlertContent content, string[] channels, DateTime now)
+    {
+        long id;
+        using (var cmd = Command(con, tx, """
+            INSERT INTO alerts (kind, server_id, task_path, incident_id, created_utc, subject, body, json)
+            VALUES ($kind, $server, $path, $incident, $now, $subject, $body, '')
+            RETURNING id
+            """,
+            ("$kind", facts.Kind), ("$server", facts.ServerId), ("$path", facts.TaskPath), ("$incident", facts.IncidentId),
+            ("$now", Iso(now)), ("$subject", content.Subject), ("$body", content.Body)))
+            id = (long)cmd.ExecuteScalar()!;
+        // The payload names its own id, so it is written once the row has one.
+        Exec(con, tx, "UPDATE alerts SET json = $json WHERE id = $id", ("$json", facts.ToJson(id, content)), ("$id", id));
+        foreach (var channel in channels)
+            Exec(con, tx, "INSERT INTO deliveries (alert_id, channel) VALUES ($id, $channel)", ("$id", id), ("$channel", channel));
+        return id;
+    }
+
+    /// <summary>Unsent deliveries on one channel, oldest alert first.</summary>
+    public List<PendingDelivery> PendingDeliveries(string channel)
+    {
+        using var con = Open();
+        using var cmd = Command(con, null,
+            "SELECT alert_id, attempts, next_try_utc FROM deliveries WHERE channel = $channel AND sent_utc IS NULL ORDER BY alert_id LIMIT 20",
+            ("$channel", channel));
+        using var r = cmd.ExecuteReader();
+        var list = new List<PendingDelivery>();
+        while (r.Read()) list.Add(new PendingDelivery(r.GetInt64(0), channel, (int)r.GetInt64(1), Date(r, 2)));
+        return list;
+    }
+
+    public AlertRow? GetAlert(long id)
+    {
+        using var con = Open();
+        using var cmd = Command(con, null, "SELECT id, kind, subject, body, json FROM alerts WHERE id = $id", ("$id", id));
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? new AlertRow(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4)) : null;
+    }
+
+    public void MarkSent(long alertId, string channel)
+    {
+        lock (_writeLock)
+        {
+            using var con = Open();
+            Exec(con, null, "UPDATE deliveries SET sent_utc = $now WHERE alert_id = $id AND channel = $channel",
+                ("$now", Iso(DateTime.UtcNow)), ("$id", alertId), ("$channel", channel));
+        }
+    }
+
+    public void MarkFailed(long alertId, string channel, string error, DateTime nextTryUtc)
+    {
+        lock (_writeLock)
+        {
+            using var con = Open();
+            Exec(con, null, "UPDATE deliveries SET attempts = attempts + 1, last_error = $error, next_try_utc = $next WHERE alert_id = $id AND channel = $channel",
+                ("$error", error), ("$next", Iso(nextTryUtc)), ("$id", alertId), ("$channel", channel));
+        }
     }
 
     // ---- reads ----
@@ -383,6 +776,16 @@ public sealed class Db
         return cmd;
     }
 
+    private static int Exec(SqliteConnection con, SqliteTransaction? tx, string sql,
+        params (string Name, object? Value)[] parameters)
+    {
+        using var cmd = Command(con, tx, sql, parameters);
+        return cmd.ExecuteNonQuery();
+    }
+
+    private static DateTime ParseIso(string text) =>
+        DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+
     private static string? Iso(DateTime? value) => value is DateTime d ? Iso(d) : null;
 
     private static string Iso(DateTime value)
@@ -395,8 +798,5 @@ public sealed class Db
 
     private static int? Int(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : unchecked((int)r.GetInt64(i));
 
-    private static DateTime? Date(SqliteDataReader r, int i) =>
-        r.IsDBNull(i)
-            ? null
-            : DateTime.Parse(r.GetString(i), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+    private static DateTime? Date(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : ParseIso(r.GetString(i));
 }
