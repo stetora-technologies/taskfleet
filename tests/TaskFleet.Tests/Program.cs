@@ -224,6 +224,20 @@ Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37"
         </Event>
         """;
 
+    // A missed start. No instance id: the Correlation element is empty and the data block holds
+    // only the task name, so the run is keyed by record.
+    const string Missed153 = """
+        <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+          <System><Provider Name='Microsoft-Windows-TaskScheduler' Guid='{de7b24ea-73c8-4a09-985d-5bdadcfa9017}'/>
+            <EventID>153</EventID><Version>0</Version><Level>3</Level><Task>153</Task><Opcode>0</Opcode>
+            <Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-12-03T21:24:47.700870600Z'/>
+            <EventRecordID>1350786</EventRecordID><Correlation/>
+            <Execution ProcessID='1076' ThreadID='21624'/><Channel>Microsoft-Windows-TaskScheduler/Operational</Channel>
+            <Computer>win-test01</Computer><Security UserID='S-1-5-18'/></System>
+          <EventData Name='MissedTaskRejected'><Data Name='TaskName'>\Ops\Missed</Data></EventData>
+        </Event>
+        """;
+
     var e101 = Parse(Start101);
     Check("real 101: task path", e101?.TaskPath, @"\Ops\BadLogon");
     Check("real 101: record id", e101?.RecordId, 1350775L);
@@ -271,6 +285,28 @@ Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37"
     else
     {
         Check("real clean run: both records parsed", false, true);
+    }
+
+    var e153 = Parse(Missed153);
+    Check("real 153: task path", e153?.TaskPath, @"\Ops\Missed");
+    Check("real 153: record id", e153?.RecordId, 1350786L);
+    Check("real 153: time", e153?.TimeUtc, new DateTime(2026, 12, 3, 21, 24, 47, 700, DateTimeKind.Utc).AddTicks(8706));
+    Check("real 153: no instance id", e153?.InstanceId, null);
+    Check("real 153: no result code", e153?.ResultCode, null);
+    Check("real 153: no user context", e153?.UserContext, null);
+    if (e153 is not null)
+    {
+        Check("real 153: keyed by record", RunReducer.KeyFor(e153).StartsWith("evt-1350786-"), true);
+        var missed = Replay(e153).Values.Single();
+        Check("real missed start: status", missed.Status, RunStatus.Missed);
+        Check("real missed start: note", missed.Note, "Missed its scheduled start");
+        Check("real missed start: started at the event time", missed.StartedUtc, e153.TimeUtc);
+        Check("real missed start: finished at the same time", missed.FinishedUtc, e153.TimeUtc);
+        Check("real missed start: no exit code", missed.ExitCode, null);
+    }
+    else
+    {
+        Check("real missed start: record parsed", false, true);
     }
 }
 

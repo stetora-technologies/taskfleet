@@ -200,25 +200,24 @@ The first problem on a run sticks: later events never turn a failed run back int
 
 Event 104 is the odd one. It has no task name field and no instance id: the task path is in a field
 called `UserName`, and the only link to the 101 is the correlation id in the record header. The
-parser takes both from there.
+parser takes both from there. Event 153 has no instance id at all and nothing to pair with, so each
+missed start is a run of its own.
 
 ## Status of this code
 
 Early. One server and one agent have run together, on one Windows machine, for one evening.
 
-Checked: the run-building rules, the schedule wording and the alert rules (121 checks in `tests`), the server's
+Checked: the run-building rules, the schedule wording and the alert rules (133 checks in `tests`), the server's
 API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
 on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
 and the dashboard showed one real failure that Task Scheduler itself reported as "completed".
-Records from that machine's log, including a real logon failure, are in the checks. Alerts have
-been delivered to a webhook sink and to Mailpit by the smoke run, not yet to a real mailbox. The
-install scripts have been run once each.
+Records from that machine's log, including a real logon failure and a real missed start, are in
+the checks. Alerts have been delivered to a webhook sink and to Mailpit by the smoke run, not yet
+to a real mailbox. The install scripts have been run for a first install and for the upgrade to 0.2.
 
 Not yet checked:
 
 - More than one agent at a time, and servers with thousands of tasks or a very busy task log.
-- Missed-start events (153) on a real server. The rule is in `RunReducer`, but no such event has
-  come through yet.
 - Windows Server editions. The one machine so far was a desktop Windows VM.
 - Non-English Windows. The schedule text is built from each trigger's fields rather than the
   system's wording, which should make it read the same everywhere, but nobody has looked.
