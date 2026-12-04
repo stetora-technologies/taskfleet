@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds the server and runs the probes against it across four starts: without alerts, with
-# alerts and the webhook sink down, with the sink up, and with a one-minute quiet threshold.
+# alerts and the webhook sink down, with the sink up (plus the --test-alert switch), and with a
+# one-minute quiet threshold.
 # Exit code is the probe result. Needs curl, jq and python3. Set MAILPIT_HOST to a Mailpit on
 # 1025/8025 for the email checks; without it they are skipped.
 set -eu
@@ -19,6 +20,13 @@ export INGEST_KEY=${INGEST_KEY:-ingest-key-for-agents-0123456789}
 export DASHBOARD_KEY=${DASHBOARD_KEY:-dashboard-key-for-people-0123456789}
 KEYS=(--TaskFleet:ApiKey="$KEY" --TaskFleet:IngestKey="$INGEST_KEY" --TaskFleet:DashboardKey="$DASHBOARD_KEY")
 ALERTS=(--TaskFleet:WebhookUrl="http://127.0.0.1:$SINK_PORT/hook" --TaskFleet:AlertTickSeconds=1 --TaskFleet:PublicUrl=http://taskfleet.example)
+if [ -n "${MAILPIT_HOST:-}" ]; then
+  export MAILPIT_API="http://$MAILPIT_HOST:8025"
+  ALERTS+=(--TaskFleet:Email:Host="$MAILPIT_HOST" --TaskFleet:Email:Port=1025 --TaskFleet:Email:StartTls=false
+           --TaskFleet:Email:From=taskfleet@example.test --TaskFleet:Email:To=ops@example.test)
+  for _ in $(seq 1 20); do curl -sf "$MAILPIT_API/api/v1/info" > /dev/null && break; sleep 0.5; done
+  curl -s -X DELETE "$MAILPIT_API/api/v1/messages" > /dev/null
+fi
 
 trap 'kill $SERVER $SINK 2>/dev/null; wait 2>/dev/null; rm -rf "$OUT"' EXIT
 
@@ -59,9 +67,18 @@ stop_server
 python3 tests/smoke/sink.py "$SINK_PORT" "$SINK_FILE" & SINK=$!
 LOG="$OUT/server3.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
 tests/smoke/alerts.sh restarted
+
+# 4. The test switch sends one sample through every channel and opens no database.
+if dotnet "$OUT/server/TaskFleet.Server.dll" --test-alert "${KEYS[@]}" "${ALERTS[@]}" --Urls="$BASE" \
+     --TaskFleet:DatabasePath="$OUT/untouched.db" > "$OUT/test-alert.log" 2>&1 && [ ! -e "$OUT/untouched.db" ]; then
+  echo "PASS --test-alert: $(paste -sd' ' "$OUT/test-alert.log")"
+else
+  echo "FAIL --test-alert (exit $?):"; cat "$OUT/test-alert.log"; ls "$OUT"; exit 1
+fi
+tests/smoke/alerts.sh tested
 stop_server
 
-# 4. One-minute threshold: the first server goes quiet, then reports again.
+# 5. One-minute threshold: the first server goes quiet, then reports again.
 LOG="$OUT/server4.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=1
 tests/smoke/alerts.sh quiet
 stop_server

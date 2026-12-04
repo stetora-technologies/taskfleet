@@ -32,8 +32,27 @@ public sealed class ServerSettings
     /// <summary>How often alerts are built and sent. The smoke script turns it down; nobody else needs to.</summary>
     public int AlertTickSeconds { get; set; } = 30;
 
+    public EmailSettings Email { get; set; } = new();
+
+    public bool EmailConfigured => !string.IsNullOrWhiteSpace(Email.Host);
     public bool WebhookConfigured => !string.IsNullOrWhiteSpace(WebhookUrl);
-    public bool AlertsEnabled => WebhookConfigured;
+    public bool AlertsEnabled => EmailConfigured || WebhookConfigured;
+}
+
+public sealed class EmailSettings
+{
+    public string Host { get; set; } = "";
+    public int Port { get; set; } = 587;
+
+    /// <summary>Upgrade the connection with STARTTLS. Off only for a relay on your own network.</summary>
+    public bool StartTls { get; set; } = true;
+
+    public string User { get; set; } = "";
+    public string Password { get; set; } = "";
+    public string From { get; set; } = "";
+
+    /// <summary>Comma-separated.</summary>
+    public string To { get; set; } = "";
 }
 
 public sealed record ServerInfo(

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Mail;
 using System.Text;
 
 namespace TaskFleet.Server;
@@ -11,13 +13,40 @@ public interface IAlertChannel
 
 public static class Channels
 {
+    public const string Email = "email";
     public const string Webhook = "webhook";
 
     public static IReadOnlyList<IAlertChannel> From(ServerSettings settings)
     {
         var list = new List<IAlertChannel>();
+        if (settings.EmailConfigured) list.Add(new EmailChannel(settings.Email));
         if (settings.WebhookConfigured) list.Add(new WebhookChannel(settings.WebhookUrl));
         return list;
+    }
+}
+
+/// <summary>Plain-text mail over SMTP with STARTTLS. System.Net.Mail is enough for a relay; no package.</summary>
+public sealed class EmailChannel : IAlertChannel
+{
+    private readonly EmailSettings _settings;
+
+    public EmailChannel(EmailSettings settings)
+    {
+        _settings = settings;
+    }
+
+    public string Name => Channels.Email;
+
+    public async Task SendAsync(AlertRow alert, CancellationToken ct)
+    {
+        using var client = new SmtpClient(_settings.Host, _settings.Port) { EnableSsl = _settings.StartTls, Timeout = 15000 };
+        if (!string.IsNullOrEmpty(_settings.User))
+            client.Credentials = new NetworkCredential(_settings.User, _settings.Password);
+
+        using var message = new MailMessage { From = new MailAddress(_settings.From), Subject = alert.Subject, Body = alert.Body };
+        foreach (var to in _settings.To.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            message.To.Add(to);
+        await client.SendMailAsync(message, ct);
     }
 }
 

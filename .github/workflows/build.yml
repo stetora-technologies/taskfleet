@@ -9,6 +9,15 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      # SMTP sink for the alert checks in the smoke run.
+      mailpit:
+        image: axllent/mailpit:v1.34.1
+        ports:
+          - 1025:1025
+          - 8025:8025
+    env:
+      MAILPIT_HOST: 127.0.0.1
     steps:
       - uses: actions/checkout@v7
 
