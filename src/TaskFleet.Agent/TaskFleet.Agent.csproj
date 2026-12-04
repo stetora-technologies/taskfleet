@@ -5,7 +5,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <!-- Lets the agent build on a Mac or Linux box as well. It still only runs on Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <!-- No InvariantGlobalization here: the TaskScheduler library needs a real "en" culture. -->

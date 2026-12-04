@@ -14,8 +14,19 @@ run events and reports them to a self-hosted server. Nothing about the existing 
 - Catches failures that leave "last run result" untouched: logon failures after a password
   change, missed starts, runs stopped on their time limit.
 - Shows which agents have gone quiet.
+- Sends an email or a webhook when a task starts failing, when it recovers, and when an agent
+  goes quiet.
 
-Not built yet: alerts, captured program output, git export of task definitions, user accounts.
+Not built yet: captured program output, git export of task definitions, user accounts.
+
+## When to use something else
+
+TaskFleet builds run history from the Task Scheduler event log and shows it on its own page. It is
+for shops with no monitoring platform that reads Task Scheduler, or with one that sees only the last
+result. If you already run Checkmk, its `windows_tasks` check reports each task's last result; the
+Prometheus `windows_exporter` has a scheduled task collector that does the same. A failure followed
+by a successful retry between their checks can be missed; TaskFleet records both runs from the event
+log, so a task that fails every third night shows up. If the last result is enough for you, use those.
 
 ## Layout
 
@@ -93,7 +104,7 @@ from an elevated prompt.
 | Setting | Default | Meaning |
 |---|---|---|
 | `ServerUrl` | none | Address of the TaskFleet server |
-| `ApiKey` | none | Same key as the server |
+| `ApiKey` | none | The server's ingest key |
 | `ServerName` | machine name | Name shown in the dashboard |
 | `InventoryIntervalSeconds` | 300 | How often the full task list is sent |
 | `EventPollSeconds` | 15 | How often new run events are shipped |
@@ -128,6 +139,40 @@ can lose the oldest events. Raising that log's maximum size fixes it.
 read, the agent still sends what it got and marks the report partial. The server updates those
 tasks and leaves the rest alone. Only a complete scan removes tasks that have gone.
 
+## Alerts
+
+Set an email relay, a webhook, or both in the server's `appsettings.json`:
+
+```json
+"TaskFleet": {
+  "PublicUrl": "http://taskfleet:5080",
+  "QuietAfterMinutes": 15,
+  "Email": { "Host": "smtp.example.com", "Port": 587, "StartTls": true, "User": "", "Password": "",
+             "From": "taskfleet@example.com", "To": "ops@example.com" },
+  "WebhookUrl": ""
+}
+```
+
+One message when a task starts failing, one when it succeeds again, one when an agent has not
+reported for `QuietAfterMinutes`, one when it is back. A task that keeps failing sends nothing more
+until it recovers. Email is plain text over STARTTLS; `StartTls: false` is for a relay on your own
+network. The webhook gets a JSON POST with `id`, `kind`, `text`, `server`, `task`, `path`, `note`,
+`exitCode`, `timeUtc` and `url`, and any 2xx counts as delivered. `PublicUrl` turns the task into a
+link that opens its panel. Keep `QuietAfterMinutes` above the agents' inventory interval.
+
+Delivery is at least once. Messages leave in order per channel; a channel that cannot be reached is
+retried after 30 seconds, then 1, 2, 5 and 10 minutes, and nothing newer overtakes a message still
+waiting, so a recovery never arrives before its failure. A crash between the receiver accepting a
+message and the server noting it repeats that message once.
+
+Switching alerts on in an existing install is quiet: tasks already failing and agents already quiet
+are noted, not announced. A new agent's first report replays the last day of its task log just as
+quietly: a failure still open is noted, and its recovery will be announced. An agent enrolled before
+an outage has its backlog announced when it catches up.
+
+`TaskFleet.Server.exe --test-alert` sends one sample failure through every configured channel and
+exits 0 if all accepted it.
+
 ## How runs are built
 
 The agent ships raw events and the server assembles them, so the logic can change without
@@ -159,8 +204,9 @@ Checked: the run-building rules and the schedule wording (83 checks in `tests`),
 API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
 on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
 and the dashboard showed one real failure that Task Scheduler itself reported as "completed".
-Records from that machine's log, including a real logon failure, are in the checks. The install
-scripts have been run once each.
+Records from that machine's log, including a real logon failure, are in the checks. Alerts have
+been delivered to a webhook sink and to Mailpit by the smoke run, not yet to a real mailbox. The
+install scripts have been run once each.
 
 Not yet checked:
 
@@ -170,3 +216,4 @@ Not yet checked:
 - Windows Server editions. The one machine so far was a desktop Windows VM.
 - Non-English Windows. The schedule text is built from each trigger's fields rather than the
   system's wording, which should make it read the same everywhere, but nobody has looked.
+- Email through a real relay with STARTTLS and a password.
