@@ -441,10 +441,10 @@ public sealed class Db
     // ---- alerts ----
 
     /// <summary>
-    /// The first start with alerting on: what is already failing or quiet is noted without an alert,
-    /// so switching alerts on announces nothing old. Returns null when done before.
+    /// The first start with alerting on: what is already failing is noted without an alert, so
+    /// switching alerts on announces nothing old. Returns null when done before.
     /// </summary>
-    public (int Failing, int Quiet)? InitializeAlerts(TimeSpan quietAfter)
+    public int? InitializeAlerts()
     {
         lock (_writeLock)
         {
@@ -489,19 +489,29 @@ public sealed class Db
             int failing;
             using (var cmd = Command(con, tx, "SELECT COUNT(*) FROM incidents WHERE closed_utc IS NULL"))
                 failing = (int)(long)cmd.ExecuteScalar()!;
-            var quiet = Exec(con, tx, "UPDATE servers SET quiet_since_utc = last_seen_utc WHERE quiet_since_utc IS NULL AND last_seen_utc < $cutoff",
-                ("$cutoff", Iso(DateTime.UtcNow - quietAfter)));
             Exec(con, tx, "INSERT INTO meta (key, value) VALUES ('alerts_initialized_utc', $now)", ("$now", Iso(DateTime.UtcNow)));
             tx.Commit();
-            return (failing, quiet);
+            return failing;
+        }
+    }
+
+    /// <summary>Marks every queued transition as announced to nobody. For a server with no channel configured.</summary>
+    public int DiscardQueued()
+    {
+        lock (_writeLock)
+        {
+            using var con = Open();
+            return Exec(con, null, "UPDATE transitions SET alert_id = 0 WHERE alert_id IS NULL");
         }
     }
 
     /// <summary>
     /// Builds the alerts for queued transitions and for agents gone quiet or back, with one delivery
     /// row per channel, each alert in its own transaction. Returns their subjects, for the log.
+    /// Agents are judged quiet only when a cutoff is given: the caller withholds it while the
+    /// server itself has not been up for long enough to know.
     /// </summary>
-    public List<string> MaterializeAlerts(string[] channels, string publicUrl, TimeSpan quietAfter)
+    public List<string> MaterializeAlerts(string[] channels, string publicUrl, DateTime? quietCutoff)
     {
         var subjects = new List<string>();
         var now = DateTime.UtcNow;
@@ -559,11 +569,14 @@ public sealed class Db
             // Agents gone quiet, then agents back. quiet_since_utc holds the last report seen when
             // silence was noticed, so a newer last_seen_utc means the agent is reporting again.
             var gone = new List<(long Id, string Name, DateTime LastSeen)>();
-            using (var cmd = Command(con, null,
-                "SELECT id, name, last_seen_utc FROM servers WHERE quiet_since_utc IS NULL AND last_seen_utc IS NOT NULL AND last_seen_utc < $cutoff ORDER BY name",
-                ("$cutoff", Iso(now - quietAfter))))
-            using (var r = cmd.ExecuteReader())
+            if (quietCutoff is DateTime cutoff)
+            {
+                using var cmd = Command(con, null,
+                    "SELECT id, name, last_seen_utc FROM servers WHERE quiet_since_utc IS NULL AND last_seen_utc IS NOT NULL AND last_seen_utc < $cutoff ORDER BY name",
+                    ("$cutoff", Iso(cutoff)));
+                using var r = cmd.ExecuteReader();
                 while (r.Read()) gone.Add((r.GetInt64(0), r.GetString(1), Date(r, 2)!.Value));
+            }
             foreach (var (id, name, lastSeen) in gone)
             {
                 var content = AlertText.AgentQuiet(name, lastSeen, now);

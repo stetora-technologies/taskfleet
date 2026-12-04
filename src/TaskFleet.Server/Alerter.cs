@@ -20,11 +20,9 @@ public sealed class Alerter : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Nothing configured: incidents are still recorded, nobody is told.
-        if (_channels.Count == 0) return;
-
         var quietAfter = TimeSpan.FromMinutes(Math.Max(1, _settings.QuietAfterMinutes));
         var names = _channels.Select(c => c.Name).ToArray();
+        var started = DateTime.UtcNow;
         var initialised = false;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, _settings.AlertTickSeconds)));
         try
@@ -33,15 +31,26 @@ public sealed class Alerter : BackgroundService
             {
                 try
                 {
+                    // Nothing configured: incidents are still recorded, and what they queue is dropped
+                    // as it comes, so switching a channel on later announces nothing from before.
+                    if (_channels.Count == 0)
+                    {
+                        _db.DiscardQueued();
+                        continue;
+                    }
+
                     // Nothing goes out until the first-start pass has run: it is what keeps old news quiet.
                     if (!initialised)
                     {
-                        if (_db.InitializeAlerts(quietAfter) is { } noted)
-                            _log.LogInformation("Alerting is on. {Failing} already failing tasks and {Quiet} quiet agents noted without an alert",
-                                noted.Failing, noted.Quiet);
+                        if (_db.InitializeAlerts() is { } failing)
+                            _log.LogInformation("Alerting is on. {Failing} already failing tasks noted without an alert", failing);
                         initialised = true;
                     }
-                    foreach (var subject in _db.MaterializeAlerts(names, _settings.PublicUrl, quietAfter))
+                    // Silence counts from this process's start as well as from the agent's last report,
+                    // so a server outage does not flag every agent quiet the moment the server is back.
+                    var now = DateTime.UtcNow;
+                    DateTime? quietCutoff = now - started >= quietAfter ? now - quietAfter : null;
+                    foreach (var subject in _db.MaterializeAlerts(names, _settings.PublicUrl, quietCutoff))
                         _log.LogInformation("Alert: {Subject}", subject);
                     await DeliverAsync(stoppingToken);
                 }

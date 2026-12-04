@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds the server and runs the probes against it across four starts: without alerts, with
-# alerts and the webhook sink down, with the sink up (plus the --test-alert switch), and with a
-# one-minute quiet threshold.
+# Builds the server and runs the probes against it across six starts: without alerts, with
+# alerts and the webhook sink down, with the sink up (plus the --test-alert switch), with a
+# one-minute quiet threshold, then alerts off and on again.
 # Exit code is the probe result. Needs curl, jq and python3. Set MAILPIT_HOST to a Mailpit on
 # 1025/8025 for the email checks; without it they are skipped.
 set -eu
@@ -81,4 +81,12 @@ stop_server
 # 5. One-minute threshold: the first server goes quiet, then reports again.
 LOG="$OUT/server4.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=1
 tests/smoke/alerts.sh quiet
+stop_server
+
+# 6. Alerts off, then on again: what happened while they were off is not announced.
+LOG="$OUT/server5.log"; start_server --TaskFleet:AlertTickSeconds=1
+tests/smoke/alerts.sh off
+stop_server
+LOG="$OUT/server6.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
+tests/smoke/alerts.sh rearmed
 stop_server

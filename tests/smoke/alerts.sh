@@ -73,8 +73,11 @@ restarted)
   ;;
 quiet)
   # Threshold one minute: the first server, last seen in the first start, goes quiet, then reports.
+  # Silence counts from the server's own start too, so a restart never flags every agent at once.
+  T0=$(date +%s)
   q() { if [ -f "$SINK_FILE" ]; then jq -r 'select(.server=="WIN-SMOKE01" and (.kind=="agent_quiet" or .kind=="agent_back")) | .kind' "$SINK_FILE" | paste -sd' ' -; else echo ""; fi; }
   chk "d1 agent quiet after a minute" "$(wait_for agent_quiet 100 q)" agent_quiet
+  chk "d1 only once the server itself has been up a minute" "$(( $(date +%s) - T0 >= 58 ))" 1
   chk "d1 servers api says quiet" "$(get servers | jq -r '.[] | select(.name=="WIN-SMOKE01") | .quiet')" true
   chk "d1 subject" "$(jq -r 'select(.server=="WIN-SMOKE01" and .kind=="agent_quiet") | .text | split("\n")[0]' "$SINK_FILE")" '[TaskFleet] Agent quiet: WIN-SMOKE01'
   INV1='{"server":"WIN-SMOKE01","agentVersion":"0.2.0","sentUtc":"2030-01-01T11:00:00Z","historyLogEnabled":true,"tasks":[],"partial":true}'
@@ -82,13 +85,35 @@ quiet)
   chk "d2 agent back" "$(wait_for 'agent_quiet agent_back' 10 q)" 'agent_quiet agent_back'
   chk "d2 servers api no longer quiet" "$(get servers | jq -r '.[] | select(.name=="WIN-SMOKE01") | .quiet')" false
   ;;
+off)
+  # No channel configured: a failure is recorded and discarded, not kept for later.
+  STALE=$(task Stale)
+  INV7=$(inv WIN-SMOKE07 2030-01-01T12:00:00Z true "$STALE")
+  chk "e0 inventory with alerts off" "$(post ingest/inventory "$INV7")" 200
+  S1=$(ev 1 100 2030-01-01T12:00:00Z Stale s1 null); S2=$(ev 2 201 2030-01-01T12:00:10Z Stale s1 1); S3=$(ev 3 102 2030-01-01T12:00:10Z Stale s1 null)
+  EVT7="{\"server\":\"WIN-SMOKE07\",\"events\":[$S1,$S2,$S3]}"
+  chk "e0 failure with alerts off" "$(post ingest/events "$EVT7")" 200
+  sleep 3
+  hooks > "$SINK_FILE.before"
+  ;;
+rearmed)
+  # Alerts back on: nothing from the off period goes out, a new failure does. The count is from
+  # before this server started, since its first tick runs before any probe can look.
+  N=$(cat "$SINK_FILE.before"); sleep 4
+  chk "e1 nothing announced from the off period" "$(hooks)" "$N"
+  F1=$(ev 4 100 2030-01-01T13:00:00Z Fresh f1 null); F2=$(ev 5 201 2030-01-01T13:00:10Z Fresh f1 3); F3=$(ev 6 102 2030-01-01T13:00:10Z Fresh f1 null)
+  EVT7B="{\"server\":\"WIN-SMOKE07\",\"events\":[$F1,$F2,$F3]}"
+  chk "e2 a new failure" "$(post ingest/events "$EVT7B")" 200
+  chk "e2 is announced" "$(wait_for $((N+1)) 10 hooks)" $((N+1))
+  chk "e2 path" "$(tail -1 "$SINK_FILE" | jq -r '.path')" '\Ops\Fresh'
+  ;;
 tested)
   # --test-alert sent one sample failure through the webhook.
   chk "c1 test alert reached the sink" "$(hooks)" 7
   chk "c1 kind" "$(tail -1 "$SINK_FILE" | jq -r '.kind')" task_failing
   [ -n "$MAILPIT_API" ] && chk "c2 test alert emailed" "$(mails)" 7
   ;;
-*) echo "usage: alerts.sh ingest|restarted|quiet|tested"; exit 2 ;;
+*) echo "usage: alerts.sh ingest|restarted|tested|quiet|off|rearmed"; exit 2 ;;
 esac
 
 echo "SUMMARY ($1): pass=$pass fail=$fail"
