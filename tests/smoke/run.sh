@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds the server and runs the probes against it across six starts: without alerts, with
+# Builds the server and runs the probes against it across seven starts: without alerts, with
 # alerts and the webhook sink down, with the sink up (plus the --test-alert switch), with a
-# one-minute quiet threshold, then alerts off and on again.
+# one-minute quiet threshold, alerts off and on again, then a one-day retention.
 # Exit code is the probe result. Needs curl, jq and python3. Set MAILPIT_HOST to a Mailpit on
 # 1025/8025 for the email checks; without it they are skipped.
 set -eu
@@ -89,4 +89,9 @@ tests/smoke/alerts.sh off
 stop_server
 LOG="$OUT/server6.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
 tests/smoke/alerts.sh rearmed
+stop_server
+
+# 7. Retention of one day: old runs go, except the one an open incident still points at.
+LOG="$OUT/server7.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60 --TaskFleet:RetentionDays=1
+tests/smoke/alerts.sh pruned
 stop_server

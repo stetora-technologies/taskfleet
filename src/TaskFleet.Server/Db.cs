@@ -202,9 +202,10 @@ public sealed class Db
                 sweep.ExecuteNonQuery();
             }
 
+            var reset = new List<string>();
             foreach (var t in report.Tasks)
             {
-                var before = report.HistoryLogEnabled ? null : StoredResult(con, tx, serverId, t.Path);
+                var before = StoredResult(con, tx, serverId, t.Path);
                 using var cmd = Command(con, tx, """
                     INSERT INTO tasks (server_id, path, name, enabled, state, run_as, author, actions, triggers,
                                        last_run_utc, last_result, next_run_utc, missed_runs, definition_xml,
@@ -225,16 +226,22 @@ public sealed class Db
                     ("$nextRun", Iso(t.NextRunUtc)), ("$missed", t.MissedRuns), ("$xml", t.DefinitionXml),
                     ("$now", now));
                 cmd.ExecuteNonQuery();
-                if (!report.HistoryLogEnabled) TrackFromLastResult(con, tx, serverId, t, before, firstSeen);
+                if (!report.HistoryLogEnabled) TrackFromLastResult(con, tx, serverId, t, firstSeen);
+                // "Has not run" after a real result means the task was re-created. The same value again
+                // is a task that still has not run, whatever the event log says about it.
+                if (t.LastResult == TaskHealth.HasNotRun && before is { Result: int prev } && prev != TaskHealth.HasNotRun)
+                    reset.Add(t.Path);
             }
 
-            // A task that is gone, disabled or reset to "has not run" ends its incident without a word.
+            // A task that is gone, disabled or re-created ends its incident without a word.
             Exec(con, tx, """
                 UPDATE incidents SET closed_utc = $now, closed_reason = 'cleared'
                 WHERE server_id = $server AND closed_utc IS NULL AND task_path IN (
-                    SELECT path FROM tasks WHERE server_id = $server
-                    AND (present = 0 OR enabled = 0 OR last_result = $notRun))
-                """, ("$now", now), ("$server", serverId), ("$notRun", TaskHealth.HasNotRun));
+                    SELECT path FROM tasks WHERE server_id = $server AND (present = 0 OR enabled = 0))
+                """, ("$now", now), ("$server", serverId));
+            foreach (var path in reset)
+                Exec(con, tx, "UPDATE incidents SET closed_utc = $now, closed_reason = 'cleared' WHERE server_id = $server AND task_path = $path AND closed_utc IS NULL",
+                    ("$now", now), ("$server", serverId), ("$path", path));
 
             tx.Commit();
         }
@@ -303,10 +310,6 @@ public sealed class Db
         lock (_writeLock)
         {
             using var con = Open();
-            using (var cmd = Command(con, null, "DELETE FROM runs WHERE started_utc < $cutoff", ("$cutoff", runCutoff)))
-                cmd.ExecuteNonQuery();
-            using (var cmd = Command(con, null, "DELETE FROM events WHERE time_utc < $cutoff", ("$cutoff", eventCutoff)))
-                cmd.ExecuteNonQuery();
 
             // Alerts go with the runs they describe; a delivery that never went out keeps its alert,
             // and an incident keeps its rows while anything about it is still queued.
@@ -317,6 +320,15 @@ public sealed class Db
                 AND NOT EXISTS (SELECT 1 FROM transitions x WHERE x.incident_id = incidents.id AND x.alert_id IS NULL)
                 """, ("$cutoff", runCutoff));
             Exec(con, null, "DELETE FROM transitions WHERE incident_id NOT IN (SELECT id FROM incidents)");
+
+            // A run an incident still points at stays, however old: the alert text and the dashboard
+            // read it, and its row id would otherwise be handed to some later run.
+            Exec(con, null, """
+                DELETE FROM runs WHERE started_utc < $cutoff AND id NOT IN (
+                    SELECT opened_run_id FROM incidents WHERE opened_run_id IS NOT NULL
+                    UNION SELECT closed_run_id FROM incidents WHERE closed_run_id IS NOT NULL)
+                """, ("$cutoff", runCutoff));
+            Exec(con, null, "DELETE FROM events WHERE time_utc < $cutoff", ("$cutoff", eventCutoff));
         }
     }
 
@@ -356,36 +368,41 @@ public sealed class Db
         string? previousStatus, DateTime firstSeen)
     {
         var open = FindOpenIncident(con, tx, serverId, run.TaskPath);
-        switch (Incidents.Decide(previousStatus, run.Status, run.StartedUtc, open?.OpenedUtc, LastSuccessUtc(con, tx, serverId, run.TaskPath)))
+        // Ordered by its start, news by its end: a run still going when the agent was enrolled and
+        // failing afterwards is announced.
+        var quiet = (run.FinishedUtc ?? run.StartedUtc) < firstSeen;
+        switch (Incidents.Decide(previousStatus, run.Status, run.StartedUtc, open?.OpenedUtc,
+            NewestRunUtc(con, tx, serverId, run.TaskPath, SuccessStatuses),
+            NewestRunUtc(con, tx, serverId, run.TaskPath, ProblemStatuses)))
         {
             case IncidentChange.Open:
                 var opened = OpenIncident(con, tx, serverId, run.TaskPath, runId, run.StartedUtc, run.Note);
-                Transition(con, tx, opened, "open", run.StartedUtc < firstSeen);
+                Transition(con, tx, opened, "open", quiet);
                 break;
             case IncidentChange.Close:
                 CloseIncident(con, tx, open!.Value.Id, runId, run.StartedUtc);
-                Transition(con, tx, open.Value.Id, "close", run.StartedUtc < firstSeen);
+                Transition(con, tx, open.Value.Id, "close", quiet);
                 break;
         }
     }
 
-    // Without run history, "last run result" is all there is: a new value with a newer run time
-    // opens or closes the incident, anything else is noise. A disabled task recovers nothing; the
-    // sweep after the loop clears it.
-    private static void TrackFromLastResult(SqliteConnection con, SqliteTransaction tx, long serverId, TaskSnapshot t,
-        (int? Result, DateTime? RunUtc)? before, DateTime firstSeen)
+    // Without run history, "last run result" is all there is. A failing result from a run newer than
+    // the task's last incident opens one; a success newer than the open incident closes it. The same
+    // report again changes nothing, and a disabled task recovers nothing: the sweep clears it.
+    private static void TrackFromLastResult(SqliteConnection con, SqliteTransaction tx, long serverId, TaskSnapshot t, DateTime firstSeen)
     {
         if (!t.Enabled || t.LastResult is not int result || t.LastRunUtc is not DateTime at) return;
-        if (before is { } b && (b.Result == result || (b.RunUtc is DateTime seen && at <= seen))) return;
 
         var open = FindOpenIncident(con, tx, serverId, t.Path);
-        if (result == 0 && open is { } o)
+        if (result == 0)
         {
+            if (open is not { } o || at <= o.OpenedUtc) return;
             CloseIncident(con, tx, o.Id, null, at);
             Transition(con, tx, o.Id, "close", at < firstSeen);
         }
         else if (open is null && TaskHealth.Compute(true, null, null, result) == TaskHealth.Failing)
         {
+            if (LastIncidentOpenedUtc(con, tx, serverId, t.Path) is DateTime last && at <= last) return;
             var opened = OpenIncident(con, tx, serverId, t.Path, null, at, "Last run result " + RunReducer.FormatCode(result));
             Transition(con, tx, opened, "open", at < firstSeen);
         }
@@ -416,10 +433,21 @@ public sealed class Db
         return r.Read() ? (r.GetInt64(0), ParseIso(r.GetString(1))) : null;
     }
 
-    // From the runs, not the incidents: a success that closed nothing still makes an older failure stale.
-    private static DateTime? LastSuccessUtc(SqliteConnection con, SqliteTransaction tx, long serverId, string path)
+    private const string SuccessStatuses = "'success'";
+    private const string ProblemStatuses = "'failed', 'terminated', 'timed_out', 'missed'";
+
+    // From the runs, not the incidents: a success that closed nothing still makes an older failure
+    // stale, and a failure that opened nothing still makes an older success no recovery.
+    private static DateTime? NewestRunUtc(SqliteConnection con, SqliteTransaction tx, long serverId, string path, string statuses)
     {
-        using var cmd = Command(con, tx, "SELECT MAX(started_utc) FROM runs WHERE server_id = $server AND task_path = $path AND status = 'success'",
+        using var cmd = Command(con, tx, $"SELECT MAX(started_utc) FROM runs WHERE server_id = $server AND task_path = $path AND status IN ({statuses})",
+            ("$server", serverId), ("$path", path));
+        return cmd.ExecuteScalar() is string s ? ParseIso(s) : null;
+    }
+
+    private static DateTime? LastIncidentOpenedUtc(SqliteConnection con, SqliteTransaction tx, long serverId, string path)
+    {
+        using var cmd = Command(con, tx, "SELECT MAX(opened_utc) FROM incidents WHERE server_id = $server AND task_path = $path",
             ("$server", serverId), ("$path", path));
         return cmd.ExecuteScalar() is string s ? ParseIso(s) : null;
     }
@@ -454,7 +482,7 @@ public sealed class Db
                 if ((long)cmd.ExecuteScalar()! > 0) return null;
 
             // Tasks failing before incidents existed get one now. Nothing is queued for them.
-            Exec(con, tx, """
+            Exec(con, tx, $"""
                 INSERT INTO incidents (server_id, task_path, opened_run_id, opened_utc, opened_note)
                 SELECT t.server_id, t.path, r.id, r.started_utc, r.note
                 FROM tasks t
@@ -463,7 +491,7 @@ public sealed class Db
                     WHERE r2.server_id = t.server_id AND r2.task_path = t.path AND r2.status <> 'skipped'
                     ORDER BY r2.started_utc DESC LIMIT 1)
                 WHERE t.present = 1 AND t.enabled = 1
-                  AND r.status IN ('failed', 'terminated', 'timed_out', 'missed')
+                  AND r.status IN ({ProblemStatuses})
                   AND NOT EXISTS (SELECT 1 FROM incidents i
                                   WHERE i.server_id = t.server_id AND i.task_path = t.path AND i.closed_utc IS NULL)
                 """);

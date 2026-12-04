@@ -156,7 +156,10 @@ Set an email relay, a webhook, or both in the server's `appsettings.json`:
 One message when a task starts failing, one when it succeeds again, one when an agent has not
 reported for `QuietAfterMinutes`, one when it is back. A task that keeps failing sends nothing more
 until it recovers. Silence is counted from the server's own start as well as from the agent's last
-report, so a server outage does not flag every agent quiet the moment the server is back. Email is plain text over STARTTLS; `StartTls: false` is for a relay on your own
+report, so a server outage does not flag every agent quiet the moment the server is back. Where
+instances of a task may overlap, only a success newer than every failure counts as a recovery.
+Disabling or deleting a failing task, or re-creating it so that Task Scheduler shows it as never
+run, ends its incident without a message. Email is plain text over STARTTLS; `StartTls: false` is for a relay on your own
 network. The webhook gets a JSON POST with `id`, `kind`, `text`, `server`, `task`, `path`, `note`,
 `exitCode`, `timeUtc` and `url`, and any 2xx counts as delivered. `PublicUrl` turns the task into a
 link that opens its panel. Keep `QuietAfterMinutes` above the agents' inventory interval.
@@ -170,7 +173,8 @@ Switching alerts on in an existing install is quiet: tasks already failing are n
 and nothing from a period with no channel configured is kept for later. An agent already silent is
 announced once the server has been up for `QuietAfterMinutes`. A new agent's first report replays
 the last day of its task log just as quietly: a failure still open is noted, and its recovery will
-be announced. An agent enrolled before an outage has its backlog announced when it catches up.
+be announced. A run that was still going at enrolment and fails afterwards is announced. An agent
+enrolled before an outage has its backlog announced when it catches up.
 
 `TaskFleet.Server.exe --test-alert` sends one sample failure through every configured channel and
 exits 0 if all accepted it.
@@ -202,7 +206,7 @@ parser takes both from there.
 
 Early. One server and one agent have run together, on one Windows machine, for one evening.
 
-Checked: the run-building rules, the schedule wording and the alert rules (119 checks in `tests`), the server's
+Checked: the run-building rules, the schedule wording and the alert rules (121 checks in `tests`), the server's
 API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
 on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
 and the dashboard showed one real failure that Task Scheduler itself reported as "completed".

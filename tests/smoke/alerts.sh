@@ -23,7 +23,8 @@ subjects() { curl -s "$MAILPIT_API/api/v1/messages" | jq -r '[.messages[].Subjec
 
 # Bodies are built in variables before they reach chk: the old bash on macOS mangles escaped
 # quotes inside nested substitutions, and did so quietly enough to turn a 400 into a pass.
-task() { printf '{"path":"\\\\Ops\\\\%s","name":"%s","enabled":true,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":"","lastRunUtc":%s,"lastResult":%s,"nextRunUtc":null,"missedRuns":0,"definitionXml":null}' "$1" "$1" "${2:-null}" "${3:-null}"; }
+# task NAME [lastRunUtc] [lastResult] [enabled]
+task() { printf '{"path":"\\\\Ops\\\\%s","name":"%s","enabled":%s,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":"","lastRunUtc":%s,"lastResult":%s,"nextRunUtc":null,"missedRuns":0,"definitionXml":null}' "$1" "$1" "${4:-true}" "${2:-null}" "${3:-null}"; }
 inv() { printf '{"server":"%s","agentVersion":"0.2.0","sentUtc":"%s","historyLogEnabled":%s,"tasks":[%s]}' "$1" "$2" "$3" "$4"; }
 ev() { printf '{"recordId":%s,"eventId":%s,"timeUtc":"%s","taskPath":"\\\\Ops\\\\%s","instanceId":"%s","resultCode":%s,"actionName":null,"userContext":null}' "$1" "$2" "$3" "$4" "$5" "$6"; }
 
@@ -106,6 +107,96 @@ rearmed)
   chk "e2 a new failure" "$(post ingest/events "$EVT7B")" 200
   chk "e2 is announced" "$(wait_for $((N+1)) 10 hooks)" $((N+1))
   chk "e2 path" "$(tail -1 "$SINK_FILE" | jq -r '.path')" '\Ops\Fresh'
+
+  # The rest of this phase is one case per task. A complete scan first, so the dashboard knows
+  # every task it will be asked about. 267011 is 0x41303, "has not run".
+  STALE=$(task Stale); FRESH=$(task Fresh); OVERLAP=$(task Overlap); BADLOGON=$(task BadLogon null 267011); KEPT=$(task Kept)
+  INV7B=$(inv WIN-SMOKE07 2030-01-01T13:30:00Z true "$STALE,$FRESH,$OVERLAP,$BADLOGON,$KEPT")
+  chk "e3 complete scan" "$(post ingest/inventory "$INV7B")" 200
+
+  # e3 Parallel instances: with an incident open, the older of two runs succeeds after the newer
+  # one failed. The newest run stands, so nothing recovers, and the dashboard agrees.
+  P1=$(ev 7 100 2030-01-01T13:30:00Z Overlap p0 null); P2=$(ev 8 201 2030-01-01T13:30:10Z Overlap p0 1); P3=$(ev 9 102 2030-01-01T13:30:10Z Overlap p0 null)
+  EVT7C="{\"server\":\"WIN-SMOKE07\",\"events\":[$P1,$P2,$P3]}"
+  chk "e3 a failure opens" "$(post ingest/events "$EVT7C")" 200
+  chk "e3 announced" "$(wait_for $((N+2)) 10 hooks)" $((N+2))
+  O1=$(ev 10 100 2030-01-01T14:00:00Z Overlap o1 null); O2=$(ev 11 100 2030-01-01T14:05:00Z Overlap o2 null)
+  O3=$(ev 12 201 2030-01-01T14:05:10Z Overlap o2 1); O4=$(ev 13 102 2030-01-01T14:05:10Z Overlap o2 null)
+  O5=$(ev 14 201 2030-01-01T14:10:00Z Overlap o1 0); O6=$(ev 15 102 2030-01-01T14:10:00Z Overlap o1 null)
+  EVT7D="{\"server\":\"WIN-SMOKE07\",\"events\":[$O1,$O2,$O3,$O4,$O5,$O6]}"
+  chk "e3 two instances, the newer fails, the older then succeeds" "$(post ingest/events "$EVT7D")" 200
+  sleep 3
+  chk "e3 no recovery while the newest run failed" "$(hooks)" $((N+2))
+  chk "e3 dashboard agrees" "$(get tasks | jq -r '.[] | select(.server=="WIN-SMOKE07" and .name=="Overlap") | .health')" failing
+  O7=$(ev 16 100 2030-01-01T15:00:00Z Overlap o3 null); O8=$(ev 17 201 2030-01-01T15:00:10Z Overlap o3 0); O9=$(ev 18 102 2030-01-01T15:00:10Z Overlap o3 null)
+  EVT7E="{\"server\":\"WIN-SMOKE07\",\"events\":[$O7,$O8,$O9]}"
+  chk "e3 a later success" "$(post ingest/events "$EVT7E")" 200
+  chk "e3 recovers" "$(wait_for $((N+3)) 10 hooks)" $((N+3))
+  chk "e3 kind" "$(tail -1 "$SINK_FILE" | jq -r '.kind')" task_recovered
+
+  # e4 A run still going when its agent was enrolled fails afterwards: the failure is news even
+  # though the start is not.
+  SP1=$(ev 1 100 2026-12-01T00:00:00Z Spanning sp1 null); SP2=$(ev 2 201 2030-01-01T00:00:10Z Spanning sp1 1); SP3=$(ev 3 102 2030-01-01T00:00:10Z Spanning sp1 null)
+  EVT8="{\"server\":\"WIN-SMOKE08\",\"events\":[$SP1,$SP2,$SP3]}"
+  chk "e4 started before enrolment, failed after" "$(post ingest/events "$EVT8")" 200
+  chk "e4 announced" "$(wait_for $((N+4)) 10 hooks)" $((N+4))
+  chk "e4 path" "$(tail -1 "$SINK_FILE" | jq -r '.path')" '\Ops\Spanning'
+
+  # e5 A logon failure on a task that has never got to run. The scheduler keeps reporting "has not
+  # run", which is not a reset: one alert, no repeat, and the eventual success recovers.
+  L1=$(ev 19 101 2030-01-01T15:30:00Z BadLogon l1 -2147023570)
+  EVT7F="{\"server\":\"WIN-SMOKE07\",\"events\":[$L1]}"
+  chk "e5 logon failure" "$(post ingest/events "$EVT7F")" 200
+  chk "e5 announced" "$(wait_for $((N+5)) 10 hooks)" $((N+5))
+  chk "e5 note" "$(tail -1 "$SINK_FILE" | jq -r '.note')" 'Logon failed for the run-as account (0x8007052E)'
+  chk "e5 scan still says has not run" "$(post ingest/inventory "$INV7B")" 200
+  L2=$(ev 20 101 2030-01-01T16:00:00Z BadLogon l2 -2147023570)
+  EVT7G="{\"server\":\"WIN-SMOKE07\",\"events\":[$L2]}"
+  chk "e5 logon failure again" "$(post ingest/events "$EVT7G")" 200
+  sleep 3
+  chk "e5 not announced again" "$(hooks)" $((N+5))
+  L3=$(ev 21 100 2030-01-01T17:00:00Z BadLogon l3 null); L4=$(ev 22 201 2030-01-01T17:00:10Z BadLogon l3 0); L5=$(ev 23 102 2030-01-01T17:00:10Z BadLogon l3 null)
+  EVT7H="{\"server\":\"WIN-SMOKE07\",\"events\":[$L3,$L4,$L5]}"
+  chk "e5 the account fixed, the task runs" "$(post ingest/events "$EVT7H")" 200
+  chk "e5 recovers" "$(wait_for $((N+6)) 10 hooks)" $((N+6))
+  chk "e5 kind" "$(tail -1 "$SINK_FILE" | jq -r '.kind')" task_recovered
+
+  # e6 Without history, a task disabled while failing and enabled again is the same old failure.
+  # A fresh run with the same code is a new one.
+  FL1=$(task Flap '"2030-01-01T12:00:00Z"' 1); FL0=$(task Flap '"2030-01-01T12:00:00Z"' 1 false)
+  FL2=$(task Flap '"2030-01-01T13:00:00Z"' 1); FL3=$(task Flap '"2030-01-01T14:00:00Z"' 0)
+  INV9A=$(inv WIN-SMOKE09 2030-01-01T12:01:00Z false "$FL1"); INV9B=$(inv WIN-SMOKE09 2030-01-01T12:02:00Z false "$FL0")
+  INV9C=$(inv WIN-SMOKE09 2030-01-01T12:03:00Z false "$FL1"); INV9D=$(inv WIN-SMOKE09 2030-01-01T13:01:00Z false "$FL2")
+  INV9E=$(inv WIN-SMOKE09 2030-01-01T14:01:00Z false "$FL3")
+  chk "e6 history off, failing" "$(post ingest/inventory "$INV9A")" 200
+  chk "e6 announced" "$(wait_for $((N+7)) 10 hooks)" $((N+7))
+  chk "e6 disabled" "$(post ingest/inventory "$INV9B")" 200
+  chk "e6 enabled again, same old run" "$(post ingest/inventory "$INV9C")" 200
+  sleep 3
+  chk "e6 nothing new to say" "$(hooks)" $((N+7))
+  chk "e6 a fresh run, same code" "$(post ingest/inventory "$INV9D")" 200
+  chk "e6 is a new failure" "$(wait_for $((N+8)) 10 hooks)" $((N+8))
+  chk "e6 then a success" "$(post ingest/inventory "$INV9E")" 200
+  chk "e6 recovers" "$(wait_for $((N+9)) 10 hooks)" $((N+9))
+  chk "e6 kind" "$(tail -1 "$SINK_FILE" | jq -r '.kind')" task_recovered
+
+  # e7 Two old runs, the failure still open. Noted quietly, being from before this agent was
+  # enrolled. The next start prunes with a one-day retention and must keep the failure.
+  K1=$(ev 24 100 2026-11-01T03:00:00Z Kept k0 null); K2=$(ev 25 201 2026-11-01T03:00:10Z Kept k0 0); K3=$(ev 26 102 2026-11-01T03:00:10Z Kept k0 null)
+  K4=$(ev 27 100 2026-11-02T03:00:00Z Kept k1 null); K5=$(ev 28 201 2026-11-02T03:00:10Z Kept k1 1); K6=$(ev 29 102 2026-11-02T03:00:10Z Kept k1 null)
+  EVT7I="{\"server\":\"WIN-SMOKE07\",\"events\":[$K1,$K2,$K3,$K4,$K5,$K6]}"
+  chk "e7 old runs from before enrolment" "$(post ingest/events "$EVT7I")" 200
+  sleep 2
+  chk "e7 noted without a word" "$(hooks)" $((N+9))
+  KID=$(get tasks | jq '.[] | select(.server=="WIN-SMOKE07" and .name=="Kept") | .id')
+  chk "e7 both runs stored" "$(get tasks/$KID | jq '.runs|length')" 2
+  ;;
+pruned)
+  # This start pruned with a one-day retention. The old success is gone; the old failure stays
+  # while its incident is open, so the dashboard can still say why the task is failing.
+  KID=$(get tasks | jq '.[] | select(.server=="WIN-SMOKE07" and .name=="Kept") | .id')
+  chk "g1 the run an open incident points at survives pruning" "$(get tasks/$KID | jq -r '[.runs[].status] | join(" ")')" failed
+  chk "g1 health" "$(get tasks | jq -r '.[] | select(.server=="WIN-SMOKE07" and .name=="Kept") | .health')" failing
   ;;
 tested)
   # --test-alert sent one sample failure through the webhook.
@@ -113,7 +204,7 @@ tested)
   chk "c1 kind" "$(tail -1 "$SINK_FILE" | jq -r '.kind')" task_failing
   [ -n "$MAILPIT_API" ] && chk "c2 test alert emailed" "$(mails)" 7
   ;;
-*) echo "usage: alerts.sh ingest|restarted|tested|quiet|off|rearmed"; exit 2 ;;
+*) echo "usage: alerts.sh ingest|restarted|tested|quiet|off|rearmed|pruned"; exit 2 ;;
 esac
 
 echo "SUMMARY ($1): pass=$pass fail=$fail"

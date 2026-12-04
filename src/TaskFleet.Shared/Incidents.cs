@@ -14,8 +14,10 @@ public static class Incidents
     /// <param name="openSinceUtc">Start of the task's open incident, or null when there is none.</param>
     /// <param name="lastSuccessUtc">Start of the task's most recent successful run, or null. The server reads it
     /// from the runs, not the incidents, so a success that closed nothing still makes an older failure stale.</param>
+    /// <param name="lastProblemUtc">Start of the task's most recent failed, stopped, timed out or missed run,
+    /// or null. A success older than that is not a recovery: the newest run is what the dashboard shows.</param>
     public static IncidentChange Decide(string? previousStatus, string status, DateTime runStartedUtc,
-        DateTime? openSinceUtc, DateTime? lastSuccessUtc)
+        DateTime? openSinceUtc, DateTime? lastSuccessUtc, DateTime? lastProblemUtc)
     {
         if (status == previousStatus) return IncidentChange.None;
 
@@ -28,7 +30,11 @@ public static class Incidents
         }
 
         if (status == RunStatus.Success && openSinceUtc is DateTime since && since < runStartedUtc)
+        {
+            // Instances allowed to overlap: an older run can finish well after a newer one failed.
+            if (lastProblemUtc is DateTime problem && runStartedUtc < problem) return IncidentChange.None;
             return IncidentChange.Close;
+        }
 
         return IncidentChange.None;
     }

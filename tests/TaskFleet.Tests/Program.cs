@@ -279,20 +279,22 @@ Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37"
     var open = new DateTime(2026, 12, 4, 3, 0, 0, DateTimeKind.Utc);
     var later = open.AddHours(1);
     var earlier = open.AddHours(-1);
-    Check("incident: first failure opens", Incidents.Decide(RunStatus.Running, RunStatus.Failed, open, null, null), IncidentChange.Open);
-    Check("incident: a new run that is already missed opens", Incidents.Decide(null, RunStatus.Missed, open, null, null), IncidentChange.Open);
-    Check("incident: stopped opens", Incidents.Decide(RunStatus.Running, RunStatus.Terminated, open, null, null), IncidentChange.Open);
-    Check("incident: timed out opens", Incidents.Decide(RunStatus.Running, RunStatus.TimedOut, open, null, null), IncidentChange.Open);
-    Check("incident: another failure while open changes nothing", Incidents.Decide(RunStatus.Running, RunStatus.Failed, later, open, null), IncidentChange.None);
-    Check("incident: the same status again changes nothing", Incidents.Decide(RunStatus.Failed, RunStatus.Failed, open, open, null), IncidentChange.None);
-    Check("incident: success after the failure closes", Incidents.Decide(RunStatus.Running, RunStatus.Success, later, open, null), IncidentChange.Close);
-    Check("incident: success with nothing open changes nothing", Incidents.Decide(RunStatus.Running, RunStatus.Success, later, null, null), IncidentChange.None);
-    Check("incident: an older success does not close", Incidents.Decide(RunStatus.Running, RunStatus.Success, earlier, open, null), IncidentChange.None);
-    Check("incident: a late failure from before the newest success is ignored", Incidents.Decide(RunStatus.Running, RunStatus.Failed, earlier, null, open), IncidentChange.None);
-    Check("incident: the newest success counts even when it closed nothing", Incidents.Decide(RunStatus.Running, RunStatus.Failed, earlier, null, open), IncidentChange.None);
-    Check("incident: a failure after the newest success opens", Incidents.Decide(RunStatus.Running, RunStatus.Failed, later, null, open), IncidentChange.Open);
-    Check("incident: running changes nothing", Incidents.Decide(null, RunStatus.Running, open, null, null), IncidentChange.None);
-    Check("incident: skipped changes nothing", Incidents.Decide(null, RunStatus.Skipped, open, open, null), IncidentChange.None);
+    Check("incident: first failure opens", Incidents.Decide(RunStatus.Running, RunStatus.Failed, open, null, null, null), IncidentChange.Open);
+    Check("incident: a new run that is already missed opens", Incidents.Decide(null, RunStatus.Missed, open, null, null, null), IncidentChange.Open);
+    Check("incident: stopped opens", Incidents.Decide(RunStatus.Running, RunStatus.Terminated, open, null, null, null), IncidentChange.Open);
+    Check("incident: timed out opens", Incidents.Decide(RunStatus.Running, RunStatus.TimedOut, open, null, null, null), IncidentChange.Open);
+    Check("incident: another failure while open changes nothing", Incidents.Decide(RunStatus.Running, RunStatus.Failed, later, open, null, null), IncidentChange.None);
+    Check("incident: the same status again changes nothing", Incidents.Decide(RunStatus.Failed, RunStatus.Failed, open, open, null, null), IncidentChange.None);
+    Check("incident: success after the failure closes", Incidents.Decide(RunStatus.Running, RunStatus.Success, later, open, null, null), IncidentChange.Close);
+    Check("incident: success with nothing open changes nothing", Incidents.Decide(RunStatus.Running, RunStatus.Success, later, null, null, null), IncidentChange.None);
+    Check("incident: an older success does not close", Incidents.Decide(RunStatus.Running, RunStatus.Success, earlier, open, null, null), IncidentChange.None);
+    Check("incident: a late failure from before the newest success is ignored", Incidents.Decide(RunStatus.Running, RunStatus.Failed, earlier, null, open, null), IncidentChange.None);
+    Check("incident: the newest success counts even when it closed nothing", Incidents.Decide(RunStatus.Running, RunStatus.Failed, earlier, null, open, null), IncidentChange.None);
+    Check("incident: a failure after the newest success opens", Incidents.Decide(RunStatus.Running, RunStatus.Failed, later, null, open, null), IncidentChange.Open);
+    Check("incident: a success older than the newest failure does not close", Incidents.Decide(RunStatus.Running, RunStatus.Success, open, earlier, null, later), IncidentChange.None);
+    Check("incident: a success newer than every failure closes", Incidents.Decide(RunStatus.Running, RunStatus.Success, later, earlier, null, open), IncidentChange.Close);
+    Check("incident: running changes nothing", Incidents.Decide(null, RunStatus.Running, open, null, null, null), IncidentChange.None);
+    Check("incident: skipped changes nothing", Incidents.Decide(null, RunStatus.Skipped, open, open, null, null), IncidentChange.None);
 }
 
 // Deliveries: oldest first, and a failed one holds its channel until its retry time.
