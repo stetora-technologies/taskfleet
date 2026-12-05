@@ -24,6 +24,7 @@ public sealed class Alerter : BackgroundService
         var names = _channels.Select(c => c.Name).ToArray();
         var started = DateTime.UtcNow;
         var initialised = false;
+        var swept = false;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, _settings.AlertTickSeconds)));
         try
         {
@@ -31,6 +32,15 @@ public sealed class Alerter : BackgroundService
             {
                 try
                 {
+                    // A channel taken out of the settings leaves its queue behind; sent the day it came
+                    // back, that queue would be old news. Once per start, with or without channels.
+                    if (!swept)
+                    {
+                        var dropped = _db.DropUnsent(names);
+                        if (dropped > 0) _log.LogInformation("Dropped {Dropped} unsent deliveries for channels no longer configured", dropped);
+                        swept = true;
+                    }
+
                     // Nothing configured: incidents are still recorded, and what they queue is dropped
                     // as it comes, so switching a channel on later announces nothing from before.
                     if (_channels.Count == 0)
@@ -95,6 +105,15 @@ public sealed class Alerter : BackgroundService
                 catch (Exception ex)
                 {
                     var attempts = next.Attempts + 1;
+                    // A 3xx or 4xx is the receiver refusing this request; the same request again changes
+                    // nothing. An outage (5xx, timeout, no connection) carries no status and is retried for good.
+                    var refused = ex is HttpRequestException { StatusCode: { } code } && Deliveries.IsPermanent((int)code);
+                    if (Deliveries.GiveUp(attempts, refused))
+                    {
+                        _db.DropDelivery(next.AlertId, channel.Name);
+                        _log.LogWarning("{Channel}: alert {Id} given up after {Attempts} attempts: {Error}", channel.Name, next.AlertId, attempts, ex.Message);
+                        continue;
+                    }
                     _db.MarkFailed(next.AlertId, channel.Name, ex.Message, DateTime.UtcNow + Deliveries.Backoff(attempts));
                     _log.LogWarning("{Channel}: alert {Id} not delivered, attempt {Attempts}: {Error}", channel.Name, next.AlertId, attempts, ex.Message);
                     break;

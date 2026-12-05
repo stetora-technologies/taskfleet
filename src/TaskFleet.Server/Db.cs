@@ -111,7 +111,8 @@ public sealed class Db
             json        TEXT NOT NULL
         );
 
-        -- One row per alert and channel. sent_utc set means delivered; never pruned before that.
+        -- One row per alert and channel. sent_utc set means delivered. A row still to send is never pruned;
+        -- one given up, or left by a removed channel, is deleted and the log is its record.
         CREATE TABLE IF NOT EXISTS deliveries (
             alert_id     INTEGER NOT NULL,
             channel      TEXT NOT NULL,
@@ -692,6 +693,29 @@ public sealed class Db
             using var con = Open();
             Exec(con, null, "UPDATE deliveries SET attempts = attempts + 1, last_error = $error, next_try_utc = $next WHERE alert_id = $id AND channel = $channel",
                 ("$error", error), ("$next", Iso(nextTryUtc)), ("$id", alertId), ("$channel", channel));
+        }
+    }
+
+    /// <summary>Removes one delivery that is given up. The warning in the log is its record.</summary>
+    public void DropDelivery(long alertId, string channel)
+    {
+        lock (_writeLock)
+        {
+            using var con = Open();
+            Exec(con, null, "DELETE FROM deliveries WHERE alert_id = $id AND channel = $channel AND sent_utc IS NULL",
+                ("$id", alertId), ("$channel", channel));
+        }
+    }
+
+    /// <summary>Removes every delivery still to send on a channel not in the list; an empty list drops them all. Returns how many.</summary>
+    public int DropUnsent(IReadOnlyList<string> channels)
+    {
+        lock (_writeLock)
+        {
+            using var con = Open();
+            var keep = string.Join(", ", channels.Select((_, i) => $"$c{i}"));
+            var sql = "DELETE FROM deliveries WHERE sent_utc IS NULL" + (keep.Length > 0 ? $" AND channel NOT IN ({keep})" : "");
+            return Exec(con, null, sql, channels.Select((c, i) => ($"$c{i}", (object?)c)).ToArray());
         }
     }
 

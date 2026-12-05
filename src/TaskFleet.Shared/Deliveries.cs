@@ -24,4 +24,13 @@ public static class Deliveries
 
     /// <summary>The wait after that many failed attempts: 30 s, then 1, 2, 5 and 10 minutes, then every 10.</summary>
     public static TimeSpan Backoff(int attempts) => Backoffs[Math.Clamp(attempts, 1, Backoffs.Length) - 1];
+
+    /// <summary>Attempts before a refused delivery is given up: the first try and every step of the backoff, about 18 minutes.</summary>
+    public static int MaxAttempts => Backoffs.Length + 1;
+
+    /// <summary>3xx and 4xx are the receiver refusing this request; 408, 425 and 429 ask for a retry. 5xx is the receiver down.</summary>
+    public static bool IsPermanent(int httpStatus) => httpStatus is >= 300 and < 500 and not (408 or 425 or 429);
+
+    /// <summary>Whether to stop trying. A receiver that is down is retried for as long as it takes.</summary>
+    public static bool GiveUp(int attempts, bool permanent) => permanent && attempts >= MaxAttempts;
 }

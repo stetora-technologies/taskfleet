@@ -51,10 +51,10 @@ public sealed class EmailChannel : IAlertChannel
     }
 }
 
-/// <summary>POSTs the alert's JSON. Any 2xx is delivered.</summary>
+/// <summary>POSTs the alert's JSON. Any 2xx is delivered. A redirect is not followed: a POST comes back as a GET.</summary>
 public sealed class WebhookChannel : IAlertChannel
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
     private readonly string _url;
 
     public WebhookChannel(string url)
@@ -68,7 +68,13 @@ public sealed class WebhookChannel : IAlertChannel
     {
         using var content = new StringContent(alert.Json, Encoding.UTF8, "application/json");
         using var response = await Http.PostAsync(_url, content, ct);
-        if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"{(int)response.StatusCode} from the webhook");
+        if (response.IsSuccessStatusCode) return;
+        var moved = response.Headers.Location;
+        if (moved is { IsAbsoluteUri: false }) moved = new Uri(new Uri(_url), moved);
+        var message = moved is null
+            ? $"{(int)response.StatusCode} from the webhook"
+            : $"{(int)response.StatusCode} from the webhook, redirecting to {moved}; set WebhookUrl to that address";
+        // The status rides on the exception: the Alerter gives up on a refusal, never on an outage.
+        throw new HttpRequestException(message, null, response.StatusCode);
     }
 }

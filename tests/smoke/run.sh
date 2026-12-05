@@ -1,7 +1,8 @@
 #!/bin/bash
-# Builds the server and runs the probes against it across seven starts: without alerts, with
-# alerts and the webhook sink down, with the sink up (plus the --test-alert switch), with a
-# one-minute quiet threshold, alerts off and on again, then a one-day retention.
+# Builds the server and runs the probes against it across eight starts: without alerts, with
+# alerts and the webhook sink down, with the sink up (the --test-alert switch, then a sink that
+# redirects), with a one-minute quiet threshold, with a delivery left waiting, alerts off and on
+# again, then a one-day retention.
 # Exit code is the probe result. Needs curl, jq and python3. Set MAILPIT_HOST to a Mailpit on
 # 1025/8025 for the email checks; without it they are skipped.
 set -eu
@@ -12,6 +13,7 @@ SINK_PORT=${SINK_PORT:-5090}
 export BASE="http://127.0.0.1:$PORT"
 OUT=$(mktemp -d)
 export SINK_FILE="$OUT/hooks.jsonl"
+export SINK_STATUS="$OUT/sink.status"
 SERVER=; SINK=; LOG=
 
 dotnet build src/TaskFleet.Server -c Release -o "$OUT/server" > "$OUT/build.log" || { cat "$OUT/build.log"; exit 1; }
@@ -37,6 +39,11 @@ start_server() {
   grep -q "Now listening" "$LOG" || { echo "server did not start:"; cat "$LOG"; exit 1; }
 }
 stop_server() { kill $SERVER; wait $SERVER 2>/dev/null || true; SERVER=; }
+start_sink() {
+  python3 tests/smoke/sink.py "$SINK_PORT" "$SINK_FILE" "$SINK_STATUS" & SINK=$!
+  for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:$SINK_PORT/" && break; sleep 0.5; done
+}
+stop_sink() { kill $SINK; wait $SINK 2>/dev/null || true; SINK=; }
 
 # A server with a key for agents but none for people must refuse to start and say why.
 if dotnet "$OUT/server/TaskFleet.Server.dll" --TaskFleet:IngestKey="$INGEST_KEY" --Urls="$BASE" \
@@ -81,7 +88,7 @@ grep -q "not delivered, attempt 1" "$LOG" && echo "PASS first webhook attempt re
 stop_server
 
 # 3. Sink up, server back: the queue drains in order, nothing twice.
-python3 tests/smoke/sink.py "$SINK_PORT" "$SINK_FILE" & SINK=$!
+start_sink
 LOG="$OUT/server3.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
 tests/smoke/alerts.sh restarted
 
@@ -93,6 +100,15 @@ else
   echo "FAIL --test-alert (exit $?):"; cat "$OUT/test-alert.log"; ls "$OUT"; exit 1
 fi
 tests/smoke/alerts.sh tested
+# A redirect is a wrong address, not a receiver that is down: reported with the new address and
+# not followed. Once the sink answers again, the retry goes through on schedule.
+echo 302 > "$SINK_STATUS"
+tests/smoke/alerts.sh redirected
+for _ in $(seq 1 20); do grep -q "302 from the webhook" "$LOG" && break; sleep 0.5; done
+grep -q "302 from the webhook, redirecting to http://127.0.0.1:$SINK_PORT/moved" "$LOG" && echo "PASS redirect reported, not followed" \
+  || { echo "FAIL no redirect line in the log:"; grep -i webhook "$LOG" || true; exit 1; }
+: > "$SINK_STATUS"
+tests/smoke/alerts.sh retried
 stop_server
 
 # 5. One-minute threshold: the first server goes quiet, then reports again.
@@ -100,10 +116,25 @@ LOG="$OUT/server4.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinute
 tests/smoke/alerts.sh quiet
 stop_server
 
-# 6. Alerts off, then on again: what happened while they were off is not announced.
+# A delivery still waiting when its channel is removed is dropped at the next start, not kept
+# for the day the channel comes back. An outage is "not delivered", never "given up".
+stop_sink
+LOG="$OUT/server5a.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
+tests/smoke/alerts.sh stranded
+for _ in $(seq 1 40); do grep -q "not delivered, attempt 1" "$LOG" && break; sleep 0.5; done
+grep -q "not delivered, attempt 1" "$LOG" && ! grep -q "given up" "$LOG" && echo "PASS a delivery is left waiting" \
+  || { echo "FAIL nothing waiting, or given up:"; grep -i alert "$LOG" || true; exit 1; }
+stop_server
+
+# 6. Alerts off, then on again: what happened while they were off is not announced, and the
+# delivery left waiting is dropped.
 LOG="$OUT/server5.log"; start_server --TaskFleet:AlertTickSeconds=1
+for _ in $(seq 1 20); do grep -q "Dropped 1 unsent" "$LOG" && break; sleep 0.5; done
+grep -q "Dropped 1 unsent" "$LOG" && echo "PASS the waiting delivery is dropped" \
+  || { echo "FAIL no drop line:"; grep -i alert "$LOG" || true; exit 1; }
 tests/smoke/alerts.sh off
 stop_server
+start_sink
 LOG="$OUT/server6.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
 tests/smoke/alerts.sh rearmed
 stop_server

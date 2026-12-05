@@ -378,6 +378,16 @@ Check("elapsed: one day exactly", ScheduleText.Elapsed(TimeSpan.FromDays(1)), "1
     Check("backoff: fourth", Deliveries.Backoff(4), TimeSpan.FromMinutes(5));
     Check("backoff: fifth", Deliveries.Backoff(5), TimeSpan.FromMinutes(10));
     Check("backoff: then every ten minutes", Deliveries.Backoff(40), TimeSpan.FromMinutes(10));
+    Check("refused: 400", Deliveries.IsPermanent(400), true);
+    Check("refused: 404", Deliveries.IsPermanent(404), true);
+    Check("refused: a redirect", Deliveries.IsPermanent(302), true);
+    Check("refused: 429 asks for a retry", Deliveries.IsPermanent(429), false);
+    Check("refused: 408 asks for a retry", Deliveries.IsPermanent(408), false);
+    Check("refused: 503 is the receiver down", Deliveries.IsPermanent(503), false);
+    Check("give up: a refusal after the schedule", Deliveries.GiveUp(6, true), true);
+    Check("give up: not before", Deliveries.GiveUp(5, true), false);
+    Check("give up: never for an outage", Deliveries.GiveUp(600, false), false);
+    Check("give up: the first try plus every backoff step", Deliveries.MaxAttempts, 6);
 }
 
 // Alert text. Times are when the run finished, in UTC; the link only when the server knows its address.

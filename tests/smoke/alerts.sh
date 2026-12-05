@@ -198,13 +198,32 @@ pruned)
   chk "g1 the run an open incident points at survives pruning" "$(get tasks/$KID | jq -r '[.runs[].status] | join(" ")')" failed
   chk "g1 health" "$(get tasks | jq -r '.[] | select(.server=="WIN-SMOKE07" and .name=="Kept") | .health')" failing
   ;;
+redirected)
+  # The sink answers 302: the failure is recorded, the POST is refused and not followed.
+  R1=$(ev 1 100 2030-01-01T11:00:00Z Redirected r1 null); R2=$(ev 2 201 2030-01-01T11:00:10Z Redirected r1 4); R3=$(ev 3 102 2030-01-01T11:00:10Z Redirected r1 null)
+  EVT10="{\"server\":\"WIN-SMOKE10\",\"events\":[$R1,$R2,$R3]}"
+  chk "c3 a failure while the sink redirects" "$(post ingest/events "$EVT10")" 200
+  sleep 3
+  chk "c3 nothing delivered through the redirect" "$(hooks)" 7
+  ;;
+retried)
+  # The sink answers 200 again: the retry after 30 s delivers what was refused.
+  chk "c4 refused delivery retried on schedule" "$(wait_for 8 45 hooks)" 8
+  chk "c4 path" "$(tail -1 "$SINK_FILE" | jq -r '.path')" '\Ops\Redirected'
+  ;;
+stranded)
+  # Alerts on, sink down: one failure is recorded and its webhook delivery is left waiting.
+  T1=$(ev 1 100 2030-01-01T11:30:00Z Stranded t1 null); T2=$(ev 2 201 2030-01-01T11:30:10Z Stranded t1 5); T3=$(ev 3 102 2030-01-01T11:30:10Z Stranded t1 null)
+  EVT11="{\"server\":\"WIN-SMOKE11\",\"events\":[$T1,$T2,$T3]}"
+  chk "s1 a failure with the sink down" "$(post ingest/events "$EVT11")" 200
+  ;;
 tested)
   # --test-alert sent one sample failure through the webhook.
   chk "c1 test alert reached the sink" "$(hooks)" 7
   chk "c1 kind" "$(tail -1 "$SINK_FILE" | jq -r '.kind')" task_failing
   [ -n "$MAILPIT_API" ] && chk "c2 test alert emailed" "$(mails)" 7
   ;;
-*) echo "usage: alerts.sh ingest|restarted|tested|quiet|off|rearmed|pruned"; exit 2 ;;
+*) echo "usage: alerts.sh ingest|restarted|tested|redirected|retried|quiet|stranded|off|rearmed|pruned"; exit 2 ;;
 esac
 
 echo "SUMMARY ($1): pass=$pass fail=$fail"
