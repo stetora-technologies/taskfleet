@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the server and runs the probes against it across eight starts: without alerts, with
 # alerts and the webhook sink down, with the sink up (the --test-alert switch, then a sink that
-# redirects), with a one-minute quiet threshold, with a delivery left waiting, alerts off and on
+# moves and one that redirects), with a one-minute quiet threshold, with a delivery left waiting, alerts off and on
 # again, then a one-day retention.
 # Exit code is the probe result. Needs curl, jq and python3. Set MAILPIT_HOST to a Mailpit on
 # 1025/8025 for the email checks; without it they are skipped.
@@ -100,12 +100,15 @@ else
   echo "FAIL --test-alert (exit $?):"; cat "$OUT/test-alert.log"; ls "$OUT"; exit 1
 fi
 tests/smoke/alerts.sh tested
-# A redirect is a wrong address, not a receiver that is down: reported with the new address and
-# not followed. Once the sink answers again, the retry goes through on schedule.
+# A 307 or 308 keeps the POST, so one hop is followed. The others would turn it into a GET: a wrong
+# address, not a receiver that is down, reported with the new address and not followed. Once the
+# sink answers again, the retry goes through on schedule.
+echo 308 > "$SINK_STATUS"
+tests/smoke/alerts.sh moved
 echo 302 > "$SINK_STATUS"
 tests/smoke/alerts.sh redirected
 for _ in $(seq 1 20); do grep -q "302 from the webhook" "$LOG" && break; sleep 0.5; done
-grep -q "302 from the webhook, redirecting to http://127.0.0.1:$SINK_PORT/moved" "$LOG" && echo "PASS redirect reported, not followed" \
+grep -q "302 from the webhook, redirected to http://127.0.0.1:$SINK_PORT/moved" "$LOG" && echo "PASS redirect reported, not followed" \
   || { echo "FAIL no redirect line in the log:"; grep -i webhook "$LOG" || true; exit 1; }
 : > "$SINK_STATUS"
 tests/smoke/alerts.sh retried

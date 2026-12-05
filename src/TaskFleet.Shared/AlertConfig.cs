@@ -27,5 +27,5 @@ public static class AlertConfig
 
     // "a@x.test b@y.test" parses as a display name and an address: two addresses missing their comma.
     private static bool IsOneAddress(string entry) =>
-        MailAddress.TryCreate(entry.Trim(), out var address) && (address.DisplayName.Length == 0 || entry.TrimEnd().EndsWith('>'));
+        MailAddress.TryCreate(entry.Trim(), out var address) && !(address.DisplayName.Contains('@') && !entry.TrimEnd().EndsWith('>'));
 }

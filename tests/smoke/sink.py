@@ -2,6 +2,7 @@
 # Webhook sink for the smoke run: appends each POST body as one line to the file named on the
 # command line and answers 200. With a third argument, a file holding a status code, it answers
 # that instead while the file has content, with a Location header for a 3xx, and keeps nothing.
+# The redirect target itself always accepts, so a hop that keeps the POST can be seen to arrive.
 # Usage: sink.py PORT FILE [STATUSFILE]
 import os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,7 +17,7 @@ class Hook(BaseHTTPRequestHandler):
         if status_file and os.path.exists(status_file):
             with open(status_file) as f:
                 wanted = f.read().strip()
-            if wanted:
+            if wanted and self.path != '/moved':
                 status = int(wanted)
         if status < 300:
             with open(path, 'ab') as f:

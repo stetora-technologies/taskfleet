@@ -101,8 +101,8 @@ async Task<int> TestAlert()
     {
         try
         {
-            await channel.SendAsync(sample, CancellationToken.None);
-            Console.WriteLine($"{channel.Name}: sent");
+            var note = await channel.SendAsync(sample, CancellationToken.None);
+            Console.WriteLine(note is null ? $"{channel.Name}: sent" : $"{channel.Name}: sent, {note}");
         }
         catch (Exception ex)
         {

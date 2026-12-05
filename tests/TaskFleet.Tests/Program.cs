@@ -353,6 +353,7 @@ Check("elapsed: one day exactly", ScheduleText.Elapsed(TimeSpan.FromDays(1)), "1
     Check("config: webhook only http or https", AlertConfig.Problem("ftp://hooks.example/x", "", 587, "", ""), WebhookBad);
     Check("config: email complete", AlertConfig.Problem("", "smtp.example", 587, "tf@example.test", "a@example.test, b@example.test"), null);
     Check("config: from with a display name", AlertConfig.Problem("", "smtp.example", 587, "\"Ops\" <ops@example.test>", "a@example.test"), null);
+    Check("config: a bare display name is allowed", AlertConfig.Problem("", "smtp.example", 587, "Ops ops@example.test", "a@example.test"), null);
     Check("config: port 465", AlertConfig.Problem("", "smtp.example", 465, "tf@example.test", "a@example.test"), "TaskFleet:Email:Port 465 is implicit TLS, which the server does not do. Use 587 with StartTls.");
     Check("config: from missing", AlertConfig.Problem("", "smtp.example", 587, "", "a@example.test"), FromBad);
     Check("config: from malformed", AlertConfig.Problem("", "smtp.example", 587, "not an address", "a@example.test"), FromBad);

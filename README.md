@@ -162,16 +162,18 @@ Disabling or deleting a failing task, or re-creating it so that Task Scheduler s
 run, ends its incident without a message. Email is plain text over STARTTLS on port 587;
 `StartTls: false` is for a relay on your own network. Port 465, implicit TLS, is not supported. The
 webhook gets a JSON POST with `id`, `kind`, `text`, `server`, `task`, `path`, `note`, `exitCode`,
-`timeUtc` and `url`, and any 2xx counts as delivered; redirects are not followed. `PublicUrl` turns
-the task into a link that opens its panel. Keep `QuietAfterMinutes` above the agents' inventory
-interval.
+`timeUtc` and `url`, and any 2xx counts as delivered. `PublicUrl` turns the task into a link that
+opens its panel. Keep `QuietAfterMinutes` above the agents' inventory interval.
 
 Delivery is at least once. Messages leave in order per channel; a channel that cannot be reached is
 retried after 30 seconds, then 1, 2, 5 and 10 minutes, and nothing newer overtakes a message still
 waiting, so a recovery never arrives before its failure. A receiver that is down (5xx, no
-connection) is retried for as long as it takes. One that refuses the message (a 4xx, or a redirect)
-gets the same five retries and is then given up, with the status in the server log, so one bad
-address does not hold every later alert. A crash between the receiver accepting a message and the
+connection) is retried for as long as it takes. A webhook that refuses the message (a 3xx, or a 4xx
+other than 408, 425 and 429) is given up after the sixth failed attempt, with the status in the
+server log, so one bad address does not hold every later alert. A 307 or 308 is followed for one
+hop; the other redirects would turn the POST into a GET and count as refusals. A relay that rejects
+some recipients still delivers to the rest, and the rejected ones are named in the log; one that
+rejects the message outright is retried. A crash between the receiver accepting a message and the
 server noting it repeats that message once. Removing a channel drops whatever was still waiting for
 it.
 
@@ -214,7 +216,7 @@ missed start is a run of its own.
 
 Early. One server and one agent have run together, on one Windows machine, for one evening.
 
-Checked: the run-building rules, the schedule wording and the alert rules (167 checks in `tests`), the server's
+Checked: the run-building rules, the schedule wording and the alert rules (168 checks in `tests`), the server's
 API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
 on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
 and the dashboard showed one real failure that Task Scheduler itself reported as "completed".

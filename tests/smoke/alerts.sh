@@ -198,18 +198,26 @@ pruned)
   chk "g1 the run an open incident points at survives pruning" "$(get tasks/$KID | jq -r '[.runs[].status] | join(" ")')" failed
   chk "g1 health" "$(get tasks | jq -r '.[] | select(.server=="WIN-SMOKE07" and .name=="Kept") | .health')" failing
   ;;
+moved)
+  # The sink answers 308: the POST is sent again to the new address and arrives.
+  M1=$(ev 1 100 2030-01-01T10:30:00Z Moved m1 null); M2=$(ev 2 201 2030-01-01T10:30:10Z Moved m1 3); M3=$(ev 3 102 2030-01-01T10:30:10Z Moved m1 null)
+  EVT12="{\"server\":\"WIN-SMOKE12\",\"events\":[$M1,$M2,$M3]}"
+  chk "c3 a failure while the sink has moved" "$(post ingest/events "$EVT12")" 200
+  chk "c3 delivered through one hop" "$(wait_for 8 10 hooks)" 8
+  chk "c3 path" "$(tail -1 "$SINK_FILE" | jq -r '.path')" '\Ops\Moved'
+  ;;
 redirected)
   # The sink answers 302: the failure is recorded, the POST is refused and not followed.
   R1=$(ev 1 100 2030-01-01T11:00:00Z Redirected r1 null); R2=$(ev 2 201 2030-01-01T11:00:10Z Redirected r1 4); R3=$(ev 3 102 2030-01-01T11:00:10Z Redirected r1 null)
   EVT10="{\"server\":\"WIN-SMOKE10\",\"events\":[$R1,$R2,$R3]}"
-  chk "c3 a failure while the sink redirects" "$(post ingest/events "$EVT10")" 200
+  chk "c4 a failure while the sink redirects" "$(post ingest/events "$EVT10")" 200
   sleep 3
-  chk "c3 nothing delivered through the redirect" "$(hooks)" 7
+  chk "c4 nothing delivered through the redirect" "$(hooks)" 8
   ;;
 retried)
   # The sink answers 200 again: the retry after 30 s delivers what was refused.
-  chk "c4 refused delivery retried on schedule" "$(wait_for 8 45 hooks)" 8
-  chk "c4 path" "$(tail -1 "$SINK_FILE" | jq -r '.path')" '\Ops\Redirected'
+  chk "c5 refused delivery retried on schedule" "$(wait_for 9 45 hooks)" 9
+  chk "c5 path" "$(tail -1 "$SINK_FILE" | jq -r '.path')" '\Ops\Redirected'
   ;;
 stranded)
   # Alerts on, sink down: one failure is recorded and its webhook delivery is left waiting.
@@ -223,7 +231,7 @@ tested)
   chk "c1 kind" "$(tail -1 "$SINK_FILE" | jq -r '.kind')" task_failing
   [ -n "$MAILPIT_API" ] && chk "c2 test alert emailed" "$(mails)" 7
   ;;
-*) echo "usage: alerts.sh ingest|restarted|tested|redirected|retried|quiet|stranded|off|rearmed|pruned"; exit 2 ;;
+*) echo "usage: alerts.sh ingest|restarted|tested|moved|redirected|retried|quiet|stranded|off|rearmed|pruned"; exit 2 ;;
 esac
 
 echo "SUMMARY ($1): pass=$pass fail=$fail"

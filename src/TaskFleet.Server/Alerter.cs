@@ -37,7 +37,7 @@ public sealed class Alerter : BackgroundService
                     if (!swept)
                     {
                         var dropped = _db.DropUnsent(names);
-                        if (dropped > 0) _log.LogInformation("Dropped {Dropped} unsent deliveries for channels no longer configured", dropped);
+                        if (dropped > 0) _log.LogWarning("Dropped {Dropped} unsent deliveries for channels no longer configured", dropped);
                         swept = true;
                     }
 
@@ -95,8 +95,9 @@ public sealed class Alerter : BackgroundService
                 }
                 try
                 {
-                    await channel.SendAsync(alert, ct);
+                    var note = await channel.SendAsync(alert, ct);
                     _db.MarkSent(next.AlertId, channel.Name);
+                    if (note is not null) _log.LogWarning("{Channel}: alert {Id} sent, {Note}", channel.Name, next.AlertId, note);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
