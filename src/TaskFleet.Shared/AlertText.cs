@@ -23,11 +23,11 @@ public static class AlertText
 
     public static AlertContent AgentQuiet(string server, DateTime lastSeenUtc, DateTime nowUtc) =>
         new($"[TaskFleet] Agent quiet: {server}",
-            $"No report from the agent on {server} since {Stamp(lastSeenUtc)} ({ScheduleText.Span(nowUtc - lastSeenUtc)}).");
+            $"No report from the agent on {server} since {Stamp(lastSeenUtc)} ({ScheduleText.Elapsed(nowUtc - lastSeenUtc)}).");
 
     public static AlertContent AgentBack(string server, DateTime quietSinceUtc, DateTime nowUtc) =>
         new($"[TaskFleet] Agent back: {server}",
-            $"The agent on {server} is reporting again after {ScheduleText.Span(nowUtc - quietSinceUtc)}.");
+            $"The agent on {server} is reporting again after {ScheduleText.Elapsed(nowUtc - quietSinceUtc)}.");
 
     /// <summary>The last segment of a task path.</summary>
     public static string Name(string taskPath) => taskPath[(taskPath.LastIndexOf('\\') + 1)..];

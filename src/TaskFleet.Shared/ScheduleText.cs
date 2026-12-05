@@ -23,6 +23,27 @@ public static class ScheduleText
         return parts.Count == 0 ? "0 s" : string.Join(" ", parts);
     }
 
+    /// <summary>
+    /// "under a minute", "17 min", "15 h 34 min", "2 days 4 h". For alerts, not schedules: how long
+    /// something has gone on, in two units at most. Seconds are noise there.
+    /// </summary>
+    public static string Elapsed(TimeSpan span)
+    {
+        if (span < TimeSpan.FromMinutes(1)) return "under a minute";
+        var parts = new List<string>(2);
+        if (span.Days > 0)
+        {
+            parts.Add(span.Days == 1 ? "1 day" : $"{span.Days} days");
+            if (span.Hours > 0) parts.Add($"{span.Hours} h");
+        }
+        else
+        {
+            if (span.Hours > 0) parts.Add($"{span.Hours} h");
+            if (span.Minutes > 0) parts.Add($"{span.Minutes} min");
+        }
+        return string.Join(" ", parts);
+    }
+
     public static string Every(TimeSpan span)
     {
         if (span == TimeSpan.FromDays(1)) return "every day";

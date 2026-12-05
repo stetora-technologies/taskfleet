@@ -153,6 +153,13 @@ Check("describe: repeat and expiry",
 Check("describe: delay", ScheduleText.Describe("At startup", TimeSpan.FromSeconds(30), null, null, true), "At startup, after 30 s");
 Check("describe: disabled", ScheduleText.Describe("Daily at 14:37", null, null, null, false), "Daily at 14:37 (disabled)");
 Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37", TimeSpan.Zero, TimeSpan.Zero, null, true), "Daily at 14:37");
+Check("elapsed: under a minute", ScheduleText.Elapsed(TimeSpan.FromSeconds(45)), "under a minute");
+Check("elapsed: a clock step back is under a minute too", ScheduleText.Elapsed(TimeSpan.FromSeconds(-5)), "under a minute");
+Check("elapsed: exactly a minute", ScheduleText.Elapsed(TimeSpan.FromMinutes(1)), "1 min");
+Check("elapsed: seconds dropped", ScheduleText.Elapsed(new TimeSpan(0, 17, 34)), "17 min");
+Check("elapsed: hours and minutes", ScheduleText.Elapsed(new TimeSpan(15, 34, 34)), "15 h 34 min");
+Check("elapsed: days and hours, nothing smaller", ScheduleText.Elapsed(new TimeSpan(2, 4, 7, 9)), "2 days 4 h");
+Check("elapsed: one day exactly", ScheduleText.Elapsed(TimeSpan.FromDays(1)), "1 day");
 
 // Real records from a Windows machine, captured 2026-12-03, with the machine and account names
 // changed. The field names are what the log writes, which is not always what the documentation says.
@@ -370,6 +377,10 @@ Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37"
     var back = AlertText.AgentBack("WIN-SRV01", new DateTime(2026, 12, 3, 2, 40, 0, DateTimeKind.Utc), new DateTime(2026, 12, 3, 3, 22, 0, DateTimeKind.Utc));
     Check("alert back: subject", back.Subject, "[TaskFleet] Agent back: WIN-SRV01");
     Check("alert back: body", back.Body, "The agent on WIN-SRV01 is reporting again after 42 min.");
+    Check("alert quiet: seconds are noise", AlertText.AgentQuiet("WIN-SRV01", new DateTime(2026, 12, 3, 2, 40, 0, DateTimeKind.Utc), new DateTime(2026, 12, 3, 2, 57, 34, DateTimeKind.Utc)).Body,
+        "No report from the agent on WIN-SRV01 since 2026-12-03 02:40 UTC (17 min).");
+    Check("alert back: seconds are noise", AlertText.AgentBack("WIN-SRV01", new DateTime(2026, 12, 3, 2, 40, 0, DateTimeKind.Utc), new DateTime(2026, 12, 3, 18, 14, 34, DateTimeKind.Utc)).Body,
+        "The agent on WIN-SRV01 is reporting again after 15 h 34 min.");
     Check("alert: task name is the last segment", AlertText.Name(@"\Ops\Nightly\Export"), "Export");
     Check("alert: name of a root task", AlertText.Name(@"\Backup"), "Backup");
 }
