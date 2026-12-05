@@ -67,7 +67,7 @@ dashboard address. `-Uninstall` takes it out again. By hand:
 
 2. Put it in `publish/server/appsettings.json` under `TaskFleet:IngestKey` for agents and
    `TaskFleet:DashboardKey` for people, or under `TaskFleet:ApiKey` to use one key for both. The
-   server refuses to start without a key for each role.
+   server refuses to start without a key for each role, or with alert settings it cannot use.
 3. Run `TaskFleet.Server.exe`, then open `http://<server>:5080` and enter the key.
 
 To run it as a service:
@@ -159,10 +159,11 @@ until it recovers. Silence is counted from the server's own start as well as fro
 report, so a server outage does not flag every agent quiet the moment the server is back. Where
 instances of a task may overlap, only a success newer than every failure counts as a recovery.
 Disabling or deleting a failing task, or re-creating it so that Task Scheduler shows it as never
-run, ends its incident without a message. Email is plain text over STARTTLS; `StartTls: false` is for a relay on your own
-network. The webhook gets a JSON POST with `id`, `kind`, `text`, `server`, `task`, `path`, `note`,
-`exitCode`, `timeUtc` and `url`, and any 2xx counts as delivered. `PublicUrl` turns the task into a
-link that opens its panel. Keep `QuietAfterMinutes` above the agents' inventory interval.
+run, ends its incident without a message. Email is plain text over STARTTLS on port 587;
+`StartTls: false` is for a relay on your own network. Port 465, implicit TLS, is not supported. The
+webhook gets a JSON POST with `id`, `kind`, `text`, `server`, `task`, `path`, `note`, `exitCode`,
+`timeUtc` and `url`, and any 2xx counts as delivered. `PublicUrl` turns the task into a link that
+opens its panel. Keep `QuietAfterMinutes` above the agents' inventory interval.
 
 Delivery is at least once. Messages leave in order per channel; a channel that cannot be reached is
 retried after 30 seconds, then 1, 2, 5 and 10 minutes, and nothing newer overtakes a message still
@@ -177,7 +178,8 @@ be announced. A run that was still going at enrolment and fails afterwards is an
 enrolled before an outage has its backlog announced when it catches up.
 
 `TaskFleet.Server.exe --test-alert` sends one sample failure through every configured channel and
-exits 0 if all accepted it.
+exits 0 if all accepted it. A setting the server would refuse to start on is printed in one line
+instead.
 
 ## How runs are built
 
@@ -207,7 +209,7 @@ missed start is a run of its own.
 
 Early. One server and one agent have run together, on one Windows machine, for one evening.
 
-Checked: the run-building rules, the schedule wording and the alert rules (133 checks in `tests`), the server's
+Checked: the run-building rules, the schedule wording and the alert rules (157 checks in `tests`), the server's
 API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
 on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
 and the dashboard showed one real failure that Task Scheduler itself reported as "completed".

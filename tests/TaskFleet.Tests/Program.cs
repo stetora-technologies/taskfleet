@@ -340,6 +340,28 @@ Check("elapsed: one day exactly", ScheduleText.Elapsed(TimeSpan.FromDays(1)), "1
     Check("incident: skipped changes nothing", Incidents.Decide(null, RunStatus.Skipped, open, open, null, null), IncidentChange.None);
 }
 
+// Alert settings: refused before the server starts, in one line that names the setting.
+{
+    const string WebhookBad = "TaskFleet:WebhookUrl must be an http or https address.";
+    const string FromBad = "TaskFleet:Email:From must be one email address.";
+    const string ToBad = "TaskFleet:Email:To must be one or more email addresses, comma-separated.";
+    Check("config: nothing configured", AlertConfig.Problem("", "", 587, "", ""), null);
+    Check("config: webhook address", AlertConfig.Problem("http://hooks.example/x", "", 587, "", ""), null);
+    Check("config: webhook address trimmed, any case", AlertConfig.Problem(" HTTPS://hooks.example/x ", "", 587, "", ""), null);
+    Check("config: webhook on an IPv6 address", AlertConfig.Problem("http://[::1]:5090/hook", "", 587, "", ""), null);
+    Check("config: webhook needs a scheme", AlertConfig.Problem("hooks.example/x", "", 587, "", ""), WebhookBad);
+    Check("config: webhook only http or https", AlertConfig.Problem("ftp://hooks.example/x", "", 587, "", ""), WebhookBad);
+    Check("config: email complete", AlertConfig.Problem("", "smtp.example", 587, "tf@example.test", "a@example.test, b@example.test"), null);
+    Check("config: from with a display name", AlertConfig.Problem("", "smtp.example", 587, "\"Ops\" <ops@example.test>", "a@example.test"), null);
+    Check("config: port 465", AlertConfig.Problem("", "smtp.example", 465, "tf@example.test", "a@example.test"), "TaskFleet:Email:Port 465 is implicit TLS, which the server does not do. Use 587 with StartTls.");
+    Check("config: from missing", AlertConfig.Problem("", "smtp.example", 587, "", "a@example.test"), FromBad);
+    Check("config: from malformed", AlertConfig.Problem("", "smtp.example", 587, "not an address", "a@example.test"), FromBad);
+    Check("config: to missing", AlertConfig.Problem("", "smtp.example", 587, "tf@example.test", " , "), ToBad);
+    Check("config: one bad recipient", AlertConfig.Problem("", "smtp.example", 587, "tf@example.test", "a@example.test, nope"), ToBad);
+    Check("config: two addresses without a comma", AlertConfig.Problem("", "smtp.example", 587, "tf@example.test", "a@example.test b@example.test"), ToBad);
+    Check("config: recipients", string.Join("|", AlertConfig.Recipients(" a@example.test ,, b@example.test ")), "a@example.test|b@example.test");
+}
+
 // Deliveries: oldest first, and a failed one holds its channel until its retry time.
 {
     var now = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);

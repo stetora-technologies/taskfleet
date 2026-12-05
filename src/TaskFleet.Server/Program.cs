@@ -15,10 +15,15 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 builder.Services.AddWindowsService(o => o.ServiceName = "TaskFleet Server");
 
 var settings = builder.Configuration.GetSection("TaskFleet").Get<ServerSettings>() ?? new ServerSettings();
-if (ApiKeys.Problem(settings) is { } problem)
-    throw new InvalidOperationException(problem + " Agents and the dashboard use these keys to authenticate.");
-if (settings.EmailConfigured && (string.IsNullOrWhiteSpace(settings.Email.From) || string.IsNullOrWhiteSpace(settings.Email.To)))
-    throw new InvalidOperationException("TaskFleet:Email needs From and To when Host is set.");
+var problem = ApiKeys.Problem(settings) is { } keyProblem
+    ? keyProblem + " Agents and the dashboard use these keys to authenticate."
+    : AlertConfig.Problem(settings.WebhookUrl, settings.Email.Host, settings.Email.Port, settings.Email.From, settings.Email.To);
+if (problem is not null)
+{
+    // The test switch is run by hand: one line, not a stack trace. The service refuses to start.
+    if (testAlert) { Console.WriteLine(problem); return 1; }
+    throw new InvalidOperationException(problem);
+}
 
 var channels = Channels.From(settings);
 if (testAlert) return await TestAlert();

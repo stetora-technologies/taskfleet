@@ -46,6 +46,23 @@ fi
 grep -q "DashboardKey" "$OUT/refuse.log" && echo "PASS refuses to start without a dashboard key" \
   || { echo "FAIL refusal message does not name DashboardKey:"; tail -5 "$OUT/refuse.log"; exit 1; }
 
+# A webhook address without a scheme is refused the same way, and the test switch reports a relay
+# with no sender in one line and exit 1 instead of a stack trace.
+if dotnet "$OUT/server/TaskFleet.Server.dll" "${KEYS[@]}" --TaskFleet:WebhookUrl=hooks.example/x --Urls="$BASE" \
+     --TaskFleet:DatabasePath="$OUT/refuse.db" > "$OUT/refuse2.log" 2>&1; then
+  echo "FAIL server started with a webhook address without a scheme"; exit 1
+fi
+grep -q "WebhookUrl" "$OUT/refuse2.log" && echo "PASS refuses a webhook address without a scheme" \
+  || { echo "FAIL refusal message does not name WebhookUrl:"; tail -5 "$OUT/refuse2.log"; exit 1; }
+rc=0
+dotnet "$OUT/server/TaskFleet.Server.dll" --test-alert "${KEYS[@]}" --TaskFleet:Email:Host=smtp.example.test --Urls="$BASE" \
+     --TaskFleet:DatabasePath="$OUT/refuse.db" > "$OUT/refuse3.log" 2>&1 || rc=$?
+if [ "$rc" = 1 ] && [ "$(wc -l < "$OUT/refuse3.log" | tr -d ' ')" = 1 ] && grep -q "Email:From" "$OUT/refuse3.log"; then
+  echo "PASS --test-alert refuses in one line: $(cat "$OUT/refuse3.log")"
+else
+  echo "FAIL --test-alert with no From: exit $rc, output:"; cat "$OUT/refuse3.log"; exit 1
+fi
+
 # 1. No alerts configured: the probes. Incidents are recorded, nobody is told.
 LOG="$OUT/server1.log"; start_server
 tests/smoke/smoke.sh

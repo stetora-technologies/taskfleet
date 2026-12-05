@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Mail;
 using System.Text;
+using TaskFleet.Shared;
 
 namespace TaskFleet.Server;
 
@@ -20,7 +21,7 @@ public static class Channels
     {
         var list = new List<IAlertChannel>();
         if (settings.EmailConfigured) list.Add(new EmailChannel(settings.Email));
-        if (settings.WebhookConfigured) list.Add(new WebhookChannel(settings.WebhookUrl));
+        if (settings.WebhookConfigured) list.Add(new WebhookChannel(settings.WebhookUrl.Trim()));
         return list;
     }
 }
@@ -44,7 +45,7 @@ public sealed class EmailChannel : IAlertChannel
             client.Credentials = new NetworkCredential(_settings.User, _settings.Password);
 
         using var message = new MailMessage { From = new MailAddress(_settings.From), Subject = alert.Subject, Body = alert.Body };
-        foreach (var to in _settings.To.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var to in AlertConfig.Recipients(_settings.To))
             message.To.Add(to);
         await client.SendMailAsync(message, ct);
     }

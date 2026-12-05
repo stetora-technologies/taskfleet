@@ -36,12 +36,12 @@ public sealed class ServerSettings
 
     public bool EmailConfigured => !string.IsNullOrWhiteSpace(Email.Host);
     public bool WebhookConfigured => !string.IsNullOrWhiteSpace(WebhookUrl);
-    public bool AlertsEnabled => EmailConfigured || WebhookConfigured;
 }
 
 public sealed class EmailSettings
 {
     public string Host { get; set; } = "";
+    /// <summary>587 with STARTTLS. 465, implicit TLS, is not supported.</summary>
     public int Port { get; set; } = 587;
 
     /// <summary>Upgrade the connection with STARTTLS. Off only for a relay on your own network.</summary>
