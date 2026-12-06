@@ -70,6 +70,32 @@ else
   echo "FAIL --test-alert with no From: exit $rc, output:"; cat "$OUT/refuse3.log"; exit 1
 fi
 
+# --check-settings is the installer's dry run: the first problem in one line and exit 1, or nothing and
+# exit 0. A value the settings cannot hold, and a file with null where the model has "", are reported
+# the same way, not as a stack trace.
+rc=0
+dotnet "$OUT/server/TaskFleet.Server.dll" --check-settings "${KEYS[@]}" --TaskFleet:Email:Host=smtp.example.test \
+     --TaskFleet:Email:Port=bad-port --Urls="$BASE" > "$OUT/check1.log" 2>&1 || rc=$?
+if [ "$rc" = 1 ] && [ "$(wc -l < "$OUT/check1.log" | tr -d ' ')" = 1 ] && grep -q "Email:Port" "$OUT/check1.log"; then
+  echo "PASS --check-settings names a port that is not a number: $(cat "$OUT/check1.log")"
+else
+  echo "FAIL --check-settings with a bad port: exit $rc, output:"; cat "$OUT/check1.log"; exit 1
+fi
+printf '{ "TaskFleet": { "ApiKey": "%s", "Email": { "Host": "smtp.example.test", "From": null, "To": "ops@example.test" } } }\n' "$KEY" > "$OUT/check2.json"
+rc=0
+dotnet "$OUT/server/TaskFleet.Server.dll" --check-settings "$OUT/check2.json" > "$OUT/check2.log" 2>&1 || rc=$?
+if [ "$rc" = 1 ] && [ "$(wc -l < "$OUT/check2.log" | tr -d ' ')" = 1 ] && grep -q "Email:From" "$OUT/check2.log"; then
+  echo "PASS --check-settings reads a file and takes null as empty: $(cat "$OUT/check2.log")"
+else
+  echo "FAIL --check-settings with a null From: exit $rc, output:"; cat "$OUT/check2.log"; exit 1
+fi
+printf '{ "TaskFleet": { "ApiKey": "%s", "WebhookUrl": "http://127.0.0.1:%s/hook" } }\n' "$KEY" "$SINK_PORT" > "$OUT/check3.json"
+if dotnet "$OUT/server/TaskFleet.Server.dll" --check-settings "$OUT/check3.json" > "$OUT/check3.log" 2>&1 && [ ! -s "$OUT/check3.log" ]; then
+  echo "PASS --check-settings is silent on settings the server takes"
+else
+  echo "FAIL --check-settings on good settings (exit $?):"; cat "$OUT/check3.log"; exit 1
+fi
+
 # 1. No alerts configured: the probes. Incidents are recorded, nobody is told.
 LOG="$OUT/server1.log"; start_server
 tests/smoke/smoke.sh
@@ -108,7 +134,7 @@ tests/smoke/alerts.sh moved
 echo 302 > "$SINK_STATUS"
 tests/smoke/alerts.sh redirected
 for _ in $(seq 1 20); do grep -q "302 from the webhook" "$LOG" && break; sleep 0.5; done
-grep -q "302 from the webhook, redirected to http://127.0.0.1:$SINK_PORT/moved" "$LOG" && echo "PASS redirect reported, not followed" \
+grep -q "302 from the webhook, redirected to http://127.0.0.1:$SINK_PORT" "$LOG" && ! grep -q "/moved" "$LOG" && echo "PASS redirect reported by host only, not followed" \
   || { echo "FAIL no redirect line in the log:"; grep -i webhook "$LOG" || true; exit 1; }
 : > "$SINK_STATUS"
 tests/smoke/alerts.sh retried

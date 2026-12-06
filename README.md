@@ -165,17 +165,18 @@ webhook gets a JSON POST with `id`, `kind`, `text`, `server`, `task`, `path`, `n
 `timeUtc` and `url`, and any 2xx counts as delivered. `PublicUrl` turns the task into a link that
 opens its panel. Keep `QuietAfterMinutes` above the agents' inventory interval.
 
-Delivery is at least once. Messages leave in order per channel; a channel that cannot be reached is
-retried after 30 seconds, then 1, 2, 5 and 10 minutes, and nothing newer overtakes a message still
-waiting, so a recovery never arrives before its failure. A receiver that is down (5xx, no
-connection) is retried for as long as it takes. A webhook that refuses the message (a 3xx, or a 4xx
-other than 408, 425 and 429) is given up after the sixth failed attempt, with the status in the
-server log, so one bad address does not hold every later alert. A 307 or 308 is followed for one
-hop; the other redirects would turn the POST into a GET and count as refusals. A relay that rejects
-some recipients still delivers to the rest, and the rejected ones are named in the log; one that
-rejects the message outright is retried. A crash between the receiver accepting a message and the
-server noting it repeats that message once. Removing a channel drops whatever was still waiting for
-it.
+Delivery is at least once, except to a webhook that refuses. Messages leave in order per channel; a
+channel that cannot be reached is retried after 30 seconds, then 1, 2, 5 and 10 minutes, and nothing
+newer overtakes a message still waiting, so a recovery never arrives before its failure. A receiver
+that is down (5xx, no connection) is retried for as long as it takes. A webhook that refuses the
+message (a 3xx, or a 4xx other than 408, 425 and 429) is given up after the sixth failed attempt,
+attempts during an outage included, with the status in the server log, so one bad address does not
+hold every later alert. A 307 or 308 is followed for one hop, never from https down to http; the
+other redirects would turn the POST into a GET and count as refusals. The log names a new address by
+host only, since the rest of a webhook address is often its secret. A relay that rejects some
+recipients still delivers to the rest, and the rejected ones are named in the log; one that rejects
+the message outright is retried. A crash between the receiver accepting a message and the server
+noting it repeats that message once. Removing a channel drops whatever was still waiting for it.
 
 Switching alerts on in an existing install is quiet: tasks already failing are noted, not announced,
 and nothing from a period with no channel configured is kept for later. An agent already silent is
@@ -186,7 +187,8 @@ enrolled before an outage has its backlog announced when it catches up.
 
 `TaskFleet.Server.exe --test-alert` sends one sample failure through every configured channel and
 exits 0 if all accepted it. A setting the server would refuse to start on is printed in one line
-instead.
+instead. `--check-settings`, with an optional path to a settings file, does that check without
+sending anything; the installer runs it on the new version before it touches the old service.
 
 ## How runs are built
 
@@ -216,7 +218,7 @@ missed start is a run of its own.
 
 Early. One server and one agent have run together, on one Windows machine, for one evening.
 
-Checked: the run-building rules, the schedule wording and the alert rules (168 checks in `tests`), the server's
+Checked: the run-building rules, the schedule wording and the alert rules (183 checks in `tests`), the server's
 API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
 on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
 and the dashboard showed one real failure that Task Scheduler itself reported as "completed".

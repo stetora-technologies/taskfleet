@@ -68,51 +68,48 @@ public sealed class EmailChannel : IAlertChannel
 
 /// <summary>
 /// POSTs the alert's JSON. Any 2xx is delivered. A 307 or 308 keeps the method and body, so one hop is
-/// followed; the other redirects would turn the POST into a GET and are refused.
+/// followed, never from https down to http; the other redirects would turn the POST into a GET and are refused.
 /// </summary>
 public sealed class WebhookChannel : IAlertChannel
 {
     private static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
-    private readonly string _url;
+    private readonly Uri _url;
 
     public WebhookChannel(string url)
     {
-        _url = url;
+        _url = new Uri(url);
     }
 
     public string Name => Channels.Webhook;
 
     public async Task<string?> SendAsync(AlertRow alert, CancellationToken ct)
     {
-        var response = await Post(_url, alert.Json, ct);
+        var url = _url;
+        var response = await Post(url, alert.Json, ct);
         // One hop only: a loop would hold the channel.
-        if ((int)response.StatusCode is 307 or 308 && Target(response) is { } next)
+        if ((int)response.StatusCode is 307 or 308 && Target(response, url) is { } next && Deliveries.MayFollow(url, next))
         {
             response.Dispose();
-            response = await Post(next.ToString(), alert.Json, ct);
+            url = next;
+            response = await Post(url, alert.Json, ct);
         }
         using (response)
         {
             if (response.IsSuccessStatusCode) return null;
-            var status = (int)response.StatusCode;
-            var message = Target(response) is { } moved
-                ? status is 301 or 308
-                    ? $"{status} from the webhook, moved to {moved}; set WebhookUrl to that address"
-                    : $"{status} from the webhook, redirected to {moved}"
-                : $"{status} from the webhook";
             // The status rides on the exception: the Alerter gives up on a refusal, never on an outage.
+            var message = Deliveries.Refusal((int)response.StatusCode, url, Target(response, url));
             throw new HttpRequestException(message, null, response.StatusCode);
         }
     }
 
-    private static async Task<HttpResponseMessage> Post(string url, string json, CancellationToken ct)
+    private static async Task<HttpResponseMessage> Post(Uri url, string json, CancellationToken ct)
     {
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         return await Http.PostAsync(url, content, ct);
     }
 
-    private Uri? Target(HttpResponseMessage response) =>
+    private static Uri? Target(HttpResponseMessage response, Uri from) =>
         response.Headers.Location is { } location
-            ? location.IsAbsoluteUri ? location : new Uri(response.RequestMessage?.RequestUri ?? new Uri(_url), location)
+            ? location.IsAbsoluteUri ? location : new Uri(response.RequestMessage?.RequestUri ?? from, location)
             : null;
 }

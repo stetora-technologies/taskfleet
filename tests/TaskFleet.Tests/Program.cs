@@ -361,6 +361,12 @@ Check("elapsed: one day exactly", ScheduleText.Elapsed(TimeSpan.FromDays(1)), "1
     Check("config: one bad recipient", AlertConfig.Problem("", "smtp.example", 587, "tf@example.test", "a@example.test, nope"), ToBad);
     Check("config: two addresses without a comma", AlertConfig.Problem("", "smtp.example", 587, "tf@example.test", "a@example.test b@example.test"), ToBad);
     Check("config: recipients", string.Join("|", AlertConfig.Recipients(" a@example.test ,, b@example.test ")), "a@example.test|b@example.test");
+    // appsettings.json may say null where the model says "": the same answer either way.
+    Check("config: a null setting is an empty one", AlertConfig.Problem(null, "smtp.example", 587, null, "a@example.test"), FromBad);
+    Check("config: null recipients", AlertConfig.Problem("", "smtp.example", 587, "tf@example.test", null), ToBad);
+    Check("config: nothing configured, all null", AlertConfig.Problem(null, null, 587, null, null), null);
+    Check("config: port out of range", AlertConfig.Problem("", "smtp.example", 0, "tf@example.test", "a@example.test"), "TaskFleet:Email:Port must be between 1 and 65535.");
+    Check("config: port too large", AlertConfig.Problem("", "smtp.example", 70000, "tf@example.test", "a@example.test"), "TaskFleet:Email:Port must be between 1 and 65535.");
 }
 
 // Deliveries: oldest first, and a failed one holds its channel until its retry time.
@@ -389,6 +395,20 @@ Check("elapsed: one day exactly", ScheduleText.Elapsed(TimeSpan.FromDays(1)), "1
     Check("give up: not before", Deliveries.GiveUp(5, true), false);
     Check("give up: never for an outage", Deliveries.GiveUp(600, false), false);
     Check("give up: the first try plus every backoff step", Deliveries.MaxAttempts, 6);
+
+    // A 307 or 308 is followed once, never from https down to http, and the log names the new address by
+    // host only: the path of a webhook address is often its secret.
+    var hook = new Uri("https://hooks.example/services/T0/B0/secret");
+    Check("redirect: followed to https", Deliveries.MayFollow(hook, new Uri("https://new.example/services/T0/B0/secret")), true);
+    Check("redirect: http may go up to https", Deliveries.MayFollow(new Uri("http://hooks.example/x"), new Uri("https://hooks.example/x")), true);
+    Check("redirect: http stays http", Deliveries.MayFollow(new Uri("http://hooks.example/x"), new Uri("http://hooks.example/y")), true);
+    Check("redirect: https never down to http", Deliveries.MayFollow(hook, new Uri("http://hooks.example/services/T0/B0/secret")), false);
+    Check("redirect: only http or https", Deliveries.MayFollow(hook, new Uri("ftp://hooks.example/x")), false);
+    Check("refusal: status only", Deliveries.Refusal(400, hook, null), "400 from the webhook");
+    Check("refusal: moved, host only", Deliveries.Refusal(301, hook, new Uri("https://new.example/services/T0/B0/secret")), "301 from the webhook, moved to https://new.example; set WebhookUrl");
+    Check("refusal: redirected, host and port only", Deliveries.Refusal(302, hook, new Uri("http://127.0.0.1:5090/moved")), "302 from the webhook, redirected to http://127.0.0.1:5090");
+    Check("refusal: a hop that drops TLS is not taken", Deliveries.Refusal(308, hook, new Uri("http://new.example/services/T0/B0/secret")), "308 from the webhook, moved to http://new.example, not followed without TLS; set WebhookUrl");
+    Check("refusal: a temporary hop that drops TLS", Deliveries.Refusal(307, hook, new Uri("http://new.example/x")), "307 from the webhook, redirected to http://new.example, not followed without TLS");
 }
 
 // Alert text. Times are when the run finished, in UTC; the link only when the server knows its address.

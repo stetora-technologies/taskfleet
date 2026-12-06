@@ -86,42 +86,16 @@ if (-not (Get-Key 'IngestKey') -and -not (Get-Key 'DashboardKey') -and -not (Get
     $generated = $true
 }
 
-# The same rules the server applies when it starts.
-foreach ($field in 'IngestKey', 'DashboardKey', 'ApiKey') {
-    $v = Get-Key $field
-    if ($v -and $v.Length -lt 16) { Fail "TaskFleet:$field must be at least 16 characters." }
-}
+# Keys first, with the parameter to pass. Then the new exe checks the settings it is about to run on,
+# so an upgrade never takes a working service down over a setting the old version let through.
 if (-not (Get-Key 'IngestKey') -and -not (Get-Key 'ApiKey')) { Fail 'Agents need a key. Pass -IngestKey, or -ApiKey for one key that does both.' }
 if (-not (Get-Key 'DashboardKey') -and -not (Get-Key 'ApiKey')) { Fail 'The dashboard needs a key. Pass -DashboardKey, or -ApiKey for one key that does both.' }
-
-# Alert settings the server would refuse, checked here too, so an upgrade never takes a working
-# service down over a setting the old version let through.
-function Get-Setting($path) {
-    $node = $settings.TaskFleet
-    foreach ($part in $path.Split(':')) {
-        $p = if ($node) { $node.PSObject.Properties[$part] } else { $null }
-        $node = if ($p) { $p.Value } else { $null }
-    }
-    if ($null -ne $node) { "$node".Trim() } else { '' }
-}
-function Test-Address($s) {
-    try { $a = New-Object System.Net.Mail.MailAddress($s) } catch { return $false }
-    # "a@x b@y" parses as a display name and an address: two addresses missing their comma.
-    return -not ($a.DisplayName.Contains('@') -and -not $s.TrimEnd().EndsWith('>'))
-}
-$webhook = Get-Setting 'WebhookUrl'
-if ($webhook) {
-    $u = $null
-    if (-not ([Uri]::TryCreate($webhook, [UriKind]::Absolute, [ref]$u) -and ($u.Scheme -eq 'http' -or $u.Scheme -eq 'https'))) {
-        Fail 'TaskFleet:WebhookUrl must be an http or https address.'
-    }
-}
-if (Get-Setting 'Email:Host') {
-    if ((Get-Setting 'Email:Port') -eq '465') { Fail 'TaskFleet:Email:Port 465 is implicit TLS, which the server does not do. Use 587 with StartTls.' }
-    if (-not (Test-Address (Get-Setting 'Email:From'))) { Fail 'TaskFleet:Email:From must be one email address.' }
-    $to = @((Get-Setting 'Email:To').Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    if ($to.Count -eq 0 -or ($to | Where-Object { -not (Test-Address $_) })) { Fail 'TaskFleet:Email:To must be one or more email addresses, comma-separated.' }
-}
+$candidate = Join-Path ([IO.Path]::GetTempPath()) "taskfleet-settings-$PID.json"
+$settings | ConvertTo-Json -Depth 5 | Set-Content $candidate -Encoding UTF8
+$verdict = & (Join-Path $source 'TaskFleet.Server.exe') --check-settings $candidate
+$refused = $LASTEXITCODE -ne 0
+Remove-Item $candidate
+if ($refused) { Fail "The server refuses these settings: $verdict" }
 
 $port = ([Uri]($settings.Urls -replace '\*', 'localhost')).Port
 

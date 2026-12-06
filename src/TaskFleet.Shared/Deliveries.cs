@@ -33,4 +33,26 @@ public static class Deliveries
 
     /// <summary>Whether to stop trying. A receiver that is down is retried for as long as it takes.</summary>
     public static bool GiveUp(int attempts, bool permanent) => permanent && attempts >= MaxAttempts;
+
+    /// <summary>
+    /// Whether a 307 or 308 is followed: to an http or https address, and never from https down to
+    /// http. HttpClient kept that rule when it followed redirects itself; so does this.
+    /// </summary>
+    public static bool MayFollow(Uri from, Uri to) =>
+        to.IsAbsoluteUri && to.Scheme is "http" or "https" && !(from.Scheme == "https" && to.Scheme == "http");
+
+    /// <summary>
+    /// The error for a webhook answer that is not a 2xx. The new address is cut to scheme and host: the
+    /// rest of a webhook address is often its secret, and this line goes to the log and the database.
+    /// </summary>
+    public static string Refusal(int status, Uri from, Uri? location)
+    {
+        if (location is not { IsAbsoluteUri: true }) return $"{status} from the webhook";
+        var where = location.GetLeftPart(UriPartial.Authority);
+        var skipped = status is not (307 or 308) || MayFollow(from, location) ? ""
+            : location.Scheme == "http" ? ", not followed without TLS" : ", not followed";
+        return status is 301 or 308
+            ? $"{status} from the webhook, moved to {where}{skipped}; set WebhookUrl"
+            : $"{status} from the webhook, redirected to {where}{skipped}";
+    }
 }

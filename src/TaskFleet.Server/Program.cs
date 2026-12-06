@@ -1,9 +1,13 @@
 using TaskFleet.Server;
 using TaskFleet.Shared;
 
-// --test-alert is a verb, not a setting: take it out before the configuration reads the arguments.
+// --test-alert and --check-settings are verbs, not settings: taken out before the configuration reads
+// the arguments. --check-settings may name a settings file to read instead of appsettings.json.
 var testAlert = args.Contains("--test-alert");
-args = args.Where(a => a != "--test-alert").ToArray();
+var check = Array.IndexOf(args, "--check-settings");
+var checkFile = check >= 0 && check + 1 < args.Length && !args[check + 1].StartsWith("--") ? args[check + 1] : null;
+args = args.Where((a, i) => a != "--test-alert" && i != check && (checkFile is null || i != check + 1)).ToArray();
+var byHand = testAlert || check >= 0;
 
 // Anchor everything to the exe's folder: a Windows service starts in C:\Windows\System32.
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -14,16 +18,34 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 
 builder.Services.AddWindowsService(o => o.ServiceName = "TaskFleet Server");
 
-var settings = builder.Configuration.GetSection("TaskFleet").Get<ServerSettings>() ?? new ServerSettings();
-var problem = ApiKeys.Problem(settings) is { } keyProblem
-    ? keyProblem + " Agents and the dashboard use these keys to authenticate."
-    : AlertConfig.Problem(settings.WebhookUrl, settings.Email.Host, settings.Email.Port, settings.Email.From, settings.Email.To);
+var settings = new ServerSettings();
+string? problem;
+try
+{
+    if (checkFile is not null)
+    {
+        // The installer checks the file it is about to write, before the running service is touched.
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddJsonFile(Path.GetFullPath(checkFile), optional: false);
+    }
+    settings = builder.Configuration.GetSection("TaskFleet").Get<ServerSettings>() ?? new ServerSettings();
+    problem = ApiKeys.Problem(settings) is { } keyProblem
+        ? keyProblem + " Agents and the dashboard use these keys to authenticate."
+        : AlertConfig.Problem(settings.WebhookUrl, settings.Email.Host, settings.Email.Port, settings.Email.From, settings.Email.To);
+}
+catch (Exception ex) when (ex is InvalidOperationException or IOException or FormatException)
+{
+    // A value the settings cannot hold, such as a port that is not a number, or a file that is not
+    // there. The message names the key or the file.
+    problem = ex.Message;
+}
 if (problem is not null)
 {
-    // The test switch is run by hand: one line, not a stack trace. The service refuses to start.
-    if (testAlert) { Console.WriteLine(problem); return 1; }
+    // The verbs are run by hand: one line, not a stack trace. The service refuses to start.
+    if (byHand) { Console.WriteLine(problem); return 1; }
     throw new InvalidOperationException(problem);
 }
+if (check >= 0) return 0;
 
 var channels = Channels.From(settings);
 if (testAlert) return await TestAlert();
