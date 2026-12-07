@@ -145,14 +145,21 @@ Check("every: mixed", ScheduleText.Every(new TimeSpan(3, 30, 0)), "every 3 h 30 
 Check("stamp", ScheduleText.Stamp(new DateTime(2026, 11, 17, 21, 4, 0)), "2026-11-17 21:04");
 Check("clock", ScheduleText.Clock(new DateTime(2026, 11, 17, 14, 37, 0)), "14:37");
 Check("describe: repeat",
-    ScheduleText.Describe("Once at 1992-05-01 01:00", null, TimeSpan.FromDays(1), null, true),
+    ScheduleText.Describe("Once at 1992-05-01 01:00", null, null, TimeSpan.FromDays(1), null, true),
     "Once at 1992-05-01 01:00, then every day");
 Check("describe: repeat and expiry",
-    ScheduleText.Describe("At log on of any user", null, new TimeSpan(3, 30, 0), new DateTime(2032, 5, 2, 8, 0, 0), true),
+    ScheduleText.Describe("At log on of any user", null, null, new TimeSpan(3, 30, 0), new DateTime(2032, 5, 2, 8, 0, 0), true),
     "At log on of any user, then every 3 h 30 min, until 2032-05-02");
-Check("describe: delay", ScheduleText.Describe("At startup", TimeSpan.FromSeconds(30), null, null, true), "At startup, after 30 s");
-Check("describe: disabled", ScheduleText.Describe("Daily at 14:37", null, null, null, false), "Daily at 14:37 (disabled)");
-Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37", TimeSpan.Zero, TimeSpan.Zero, null, true), "Daily at 14:37");
+Check("describe: delay", ScheduleText.Describe("At startup", TimeSpan.FromSeconds(30), null, null, null, true), "At startup, after 30 s");
+Check("describe: disabled", ScheduleText.Describe("Daily at 14:37", null, null, null, null, false), "Daily at 14:37 (disabled)");
+Check("describe: zero spans are ignored", ScheduleText.Describe("Daily at 14:37", TimeSpan.Zero, null, TimeSpan.Zero, null, true), "Daily at 14:37");
+Check("describe: random delay", ScheduleText.Describe("Once at 1992-05-01 01:00", null, TimeSpan.FromHours(4), TimeSpan.FromDays(1), null, true),
+    "Once at 1992-05-01 01:00, random delay up to 4 h, then every day");
+Check("describe: fixed delay reads as before", ScheduleText.Describe("At log on of CONTOSO\\svc-export", TimeSpan.FromMinutes(10), null, null, null, true),
+    "At log on of CONTOSO\\svc-export, after 10 min");
+Check("describe: both delays", ScheduleText.Describe("Daily at 14:37", TimeSpan.FromMinutes(5), TimeSpan.FromHours(1), null, null, true),
+    "Daily at 14:37, after 5 min, random delay up to 1 h");
+Check("describe: zero random delay is ignored", ScheduleText.Describe("Daily at 14:37", null, TimeSpan.Zero, null, null, true), "Daily at 14:37");
 Check("elapsed: under a minute", ScheduleText.Elapsed(TimeSpan.FromSeconds(45)), "under a minute");
 Check("elapsed: a clock step back is under a minute too", ScheduleText.Elapsed(TimeSpan.FromSeconds(-5)), "under a minute");
 Check("elapsed: exactly a minute", ScheduleText.Elapsed(TimeSpan.FromMinutes(1)), "1 min");

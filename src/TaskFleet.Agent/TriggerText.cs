@@ -15,7 +15,8 @@ public static class TriggerText
     {
         try
         {
-            return ScheduleText.Describe(Head(trigger), Delay(trigger), trigger.Repetition.Interval, Until(trigger), trigger.Enabled);
+            var (delay, random) = Delays(trigger);
+            return ScheduleText.Describe(Head(trigger), delay, random, trigger.Repetition.Interval, Until(trigger), trigger.Enabled);
         }
         catch (Exception)
         {
@@ -103,8 +104,15 @@ public static class TriggerText
         }
     }
 
-    private static TimeSpan? Delay(Trigger trigger) =>
-        trigger is ITriggerDelay d ? d.Delay : null;
+    /// <summary>The trigger types whose delay is a random one. The same five own a scheduled start.</summary>
+    public static bool HasRandomDelay(Trigger trigger) =>
+        trigger is TimeTrigger or DailyTrigger or WeeklyTrigger or MonthlyTrigger or MonthlyDOWTrigger;
+
+    // The library hands both kinds back through ITriggerDelay; the type says which one it is.
+    private static (TimeSpan? Fixed, TimeSpan? Random) Delays(Trigger trigger) =>
+        trigger is not ITriggerDelay d ? (null, null)
+        : HasRandomDelay(trigger) ? (null, d.Delay)
+        : (d.Delay, null);
 
     // No end date comes back as DateTime.MaxValue.
     private static DateTime? Until(Trigger trigger) =>

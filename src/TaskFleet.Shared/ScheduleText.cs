@@ -58,10 +58,12 @@ public static class ScheduleText
     public static string Day(DateTime at) => at.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     /// <summary>Joins a trigger's own phrase with its delay, repetition and end date.</summary>
-    public static string Describe(string head, TimeSpan? delay, TimeSpan? repeat, DateTime? until, bool enabled)
+    public static string Describe(string head, TimeSpan? delay, TimeSpan? randomDelay, TimeSpan? repeat, DateTime? until, bool enabled)
     {
         var text = head;
         if (delay is { } d && d > TimeSpan.Zero) text += ", after " + Span(d);
+        // "Delay task for up to" in Task Scheduler: a wait it picks afresh each time.
+        if (randomDelay is { } rd && rd > TimeSpan.Zero) text += ", random delay up to " + Span(rd);
         if (repeat is { } r && r > TimeSpan.Zero) text += ", then " + Every(r);
         if (until is { } end) text += ", until " + Day(end);
         if (!enabled) text += " (disabled)";
