@@ -25,7 +25,7 @@ subjects() { curl -s "$MAILPIT_API/api/v1/messages" | jq -r '[.messages[].Subjec
 # quotes inside nested substitutions, and did so quietly enough to turn a 400 into a pass.
 # task NAME [lastRunUtc] [lastResult] [enabled]
 task() { printf '{"path":"\\\\Ops\\\\%s","name":"%s","enabled":%s,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":"","lastRunUtc":%s,"lastResult":%s,"nextRunUtc":null,"missedRuns":0,"definitionXml":null}' "$1" "$1" "${4:-true}" "${2:-null}" "${3:-null}"; }
-inv() { printf '{"server":"%s","agentVersion":"0.3.0","sentUtc":"%s","historyLogEnabled":%s,"tasks":[%s]}' "$1" "$2" "$3" "$4"; }
+inv() { printf '{"server":"%s","agentVersion":"0.4.0","sentUtc":"%s","historyLogEnabled":%s,"tasks":[%s]}' "$1" "$2" "$3" "$4"; }
 ev() { printf '{"recordId":%s,"eventId":%s,"timeUtc":"%s","taskPath":"\\\\Ops\\\\%s","instanceId":"%s","resultCode":%s,"actionName":null,"userContext":null}' "$1" "$2" "$3" "$4" "$5" "$6"; }
 
 case ${1:-} in
@@ -81,7 +81,7 @@ quiet)
   chk "d1 only once the server itself has been up a minute" "$(( $(date +%s) - T0 >= 58 ))" 1
   chk "d1 servers api says quiet" "$(get servers | jq -r '.[] | select(.name=="WIN-SMOKE01") | .quiet')" true
   chk "d1 subject" "$(jq -r 'select(.server=="WIN-SMOKE01" and .kind=="agent_quiet") | .text | split("\n")[0]' "$SINK_FILE")" '[TaskFleet] Agent quiet: WIN-SMOKE01'
-  INV1='{"server":"WIN-SMOKE01","agentVersion":"0.3.0","sentUtc":"2030-01-01T11:00:00Z","historyLogEnabled":true,"tasks":[],"partial":true}'
+  INV1='{"server":"WIN-SMOKE01","agentVersion":"0.4.0","sentUtc":"2030-01-01T11:00:00Z","historyLogEnabled":true,"tasks":[],"partial":true}'
   chk "d2 the agent reports again" "$(post ingest/inventory "$INV1")" 200
   chk "d2 agent back" "$(wait_for 'agent_quiet agent_back' 10 q)" 'agent_quiet agent_back'
   chk "d2 servers api no longer quiet" "$(get servers | jq -r '.[] | select(.name=="WIN-SMOKE01") | .quiet')" false
