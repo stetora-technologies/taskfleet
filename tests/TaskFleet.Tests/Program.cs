@@ -127,6 +127,12 @@ Check("health: no history, clean result", TaskHealth.Compute(true, "Ready", null
 Check("health: no history, bad result", TaskHealth.Compute(true, "Ready", null, 1), TaskHealth.Failing);
 Check("health: never run", TaskHealth.Compute(true, "Ready", null, 0x41303), TaskHealth.NeverRun);
 Check("health: no data", TaskHealth.Compute(true, "Ready", null, null), TaskHealth.NeverRun);
+Check("health: overdue outranks a clean result", TaskHealth.Compute(true, "Ready", RunStatus.Success, 0, overdue: true), TaskHealth.Overdue);
+Check("health: overdue outranks never run", TaskHealth.Compute(true, "Ready", null, 0x41303, overdue: true), TaskHealth.Overdue);
+Check("health: a failure outranks overdue", TaskHealth.Compute(true, "Ready", RunStatus.Failed, 0, overdue: true), TaskHealth.Failing);
+Check("start: a skipped launch is not one", RunStatus.IsStart(RunStatus.Skipped), false);
+Check("start: a missed start is not one", RunStatus.IsStart(RunStatus.Missed), false);
+Check("start: a failed run is one", RunStatus.IsStart(RunStatus.Failed), true);
 
 // Schedule wording. The agent builds it from each trigger's properties; these are the pieces.
 Check("span: seconds", ScheduleText.Span(TimeSpan.FromSeconds(30)), "30 s");
@@ -345,6 +351,48 @@ Check("elapsed: one day exactly", ScheduleText.Elapsed(TimeSpan.FromDays(1)), "1
     Check("incident: a success newer than every failure closes", Incidents.Decide(RunStatus.Running, RunStatus.Success, later, earlier, null, open), IncidentChange.Close);
     Check("incident: running changes nothing", Incidents.Decide(null, RunStatus.Running, open, null, null, null), IncidentChange.None);
     Check("incident: skipped changes nothing", Incidents.Decide(null, RunStatus.Skipped, open, open, null, null), IncidentChange.None);
+}
+
+// Overdue: the due time remembered after a report, and whether it has been missed. Times are the
+// agent's; the server's clock never enters.
+{
+    var d1 = new DateTime(2030, 1, 1, 10, 0, 0, DateTimeKind.Utc);
+    var d2 = d1.AddDays(1);
+    var before = d1.AddHours(-1);
+    var after = d1.AddMinutes(90);
+    var hour = TimeSpan.FromHours(1);
+    var none = TimeSpan.Zero;
+    Check("due: first report takes the next start", Overdue.NextDue(null, d1, before, null, null, true, false, false), d1);
+    Check("due: nothing vouched, nothing owed", Overdue.NextDue(d1, null, after, null, null, true, false, false), null);
+    Check("due: no observation time, nothing owed", Overdue.NextDue(d1, d2, null, null, null, true, false, false), null);
+    Check("due: disabled owes nothing", Overdue.NextDue(d1, d2, after, null, null, false, false, false), null);
+    Check("due: held until a start", Overdue.NextDue(d1, d2, after, d1.AddDays(-1), null, true, false, false), d1);
+    Check("due: the scheduler's last run clears it", Overdue.NextDue(d1, d2, after, d1.AddSeconds(5), null, true, false, false), d2);
+    Check("due: a run row clears it", Overdue.NextDue(d1, d2, after, null, d1.AddSeconds(2), true, false, false), d2);
+    Check("due: held through a walk that straddled the start", Overdue.NextDue(d1, d2, d1.AddSeconds(-5), d1.AddDays(-1), null, true, false, false), d1);
+    Check("due: a schedule edit starts fresh", Overdue.NextDue(d1, d1.AddHours(5), d1.AddMinutes(5), d1.AddDays(-1), null, true, true, false), d1.AddHours(5));
+    Check("due: a re-created task starts fresh", Overdue.NextDue(d1, d2, after, null, null, true, false, true), d2);
+    Check("due: still ahead and unchanged is held, not followed", Overdue.NextDue(d2, d2.AddHours(1), d1, null, null, true, false, false), d2);
+
+    Check("overdue: confirmed after the grace", Overdue.Decide(true, "Ready", d1, after, none, hour, d1.AddDays(-1), null), true);
+    Check("overdue: not before the grace is up", Overdue.Decide(true, "Ready", d1, d1.AddMinutes(30), none, hour, d1.AddDays(-1), null), false);
+    Check("overdue: an observation before the start", Overdue.Decide(true, "Ready", d1, before, none, hour, null, null), false);
+    Check("overdue: the random delay extends the grace", Overdue.Decide(true, "Ready", d1, after, TimeSpan.FromHours(4), hour, null, null), false);
+    Check("overdue: grace 0 turns it off", Overdue.Decide(true, "Ready", d1, after, none, none, null, null), false);
+    Check("overdue: unknown random delay turns it off", Overdue.Decide(true, "Ready", d1, after, null, hour, null, null), false);
+    Check("overdue: the scheduler's last run clears it", Overdue.Decide(true, "Ready", d1, after, none, hour, d1.AddSeconds(5), null), false);
+    Check("overdue: a run row clears it", Overdue.Decide(true, "Ready", d1, after, none, hour, null, d1.AddSeconds(1)), false);
+    Check("overdue: running is not overdue", Overdue.Decide(true, "Running", d1, after, none, hour, null, null), false);
+    Check("overdue: disabled is not overdue", Overdue.Decide(false, "Disabled", d1, after, none, hour, null, null), false);
+    Check("overdue: no due time", Overdue.Decide(true, "Ready", null, after, none, hour, null, null), false);
+    // A date the agent should never send must not take the whole task list down with it.
+    Check("overdue: a far-off due time does not throw", Overdue.Decide(true, "Ready", DateTime.MaxValue, after, none, hour, null, null), false);
+    Check("overdue: a huge random delay does not throw", Overdue.Decide(true, "Ready", d1, after, TimeSpan.MaxValue, hour, null, null), false);
+    Check("overdue: a negative random delay is unknown", Overdue.Decide(true, "Ready", d1, after, TimeSpan.FromSeconds(-1), hour, null, null), false);
+    Check("delay: seconds back to a span", Overdue.Delay(14400), TimeSpan.FromHours(4));
+    Check("delay: none stored", Overdue.Delay(null), null);
+    Check("delay: negative is unknown", Overdue.Delay(-1), null);
+    Check("delay: longer than a year is unknown", Overdue.Delay(long.MaxValue), null);
 }
 
 // Alert settings: refused before the server starts, in one line that names the setting.

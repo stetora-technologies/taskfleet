@@ -12,6 +12,10 @@ public static class RunStatus
 
     public static bool IsProblem(string? status) =>
         status is Failed or Terminated or TimedOut or Missed;
+
+    /// <summary>A run that began. A skipped launch (322) and a missed start (153) are records of one that did not.</summary>
+    public static bool IsStart(string? status) =>
+        status is Running or Success or Failed or Terminated or TimedOut;
 }
 
 /// <summary>One execution of a task, built up from several event log records.</summary>
@@ -152,6 +156,7 @@ public static class TaskHealth
     public const string Running = "running";
     public const string Disabled = "disabled";
     public const string NeverRun = "never_run";
+    public const string Overdue = "overdue";
 
     // Values of "last run result" that are states, not failures.
     private const int SchedSTaskReady = 0x41300;
@@ -161,7 +166,15 @@ public static class TaskHealth
 
     /// <param name="lastRunStatus">Status of the most recent run built from events, if any.</param>
     /// <param name="lastResult">"Last run result" reported by Task Scheduler itself.</param>
-    public static string Compute(bool enabled, string? state, string? lastRunStatus, int? lastResult)
+    /// <param name="overdue">A scheduled start passed with no start recorded, per <see cref="Shared.Overdue.Decide"/>.</param>
+    public static string Compute(bool enabled, string? state, string? lastRunStatus, int? lastResult, bool overdue = false)
+    {
+        var health = Base(enabled, state, lastRunStatus, lastResult);
+        // A start that did not happen outranks a clean last result, never a failure or a run in progress.
+        return overdue && (health is Ok or NeverRun) ? Overdue : health;
+    }
+
+    private static string Base(bool enabled, string? state, string? lastRunStatus, int? lastResult)
     {
         if (!enabled) return Disabled;
         if (string.Equals(state, "Running", StringComparison.OrdinalIgnoreCase)) return Running;
