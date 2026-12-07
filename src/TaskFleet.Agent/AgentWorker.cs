@@ -57,9 +57,11 @@ public sealed class AgentWorker : BackgroundService
                 try
                 {
                     historyEnabled = _tailer.EnsureLogEnabled();
+                    // Taken before the walk: the observation time of every task in the report.
+                    var collectedUtc = DateTime.UtcNow;
                     var (tasks, partial) = _inventory.Collect();
                     await _server.SendInventoryAsync(
-                        new InventoryReport(name, Version, DateTime.UtcNow, historyEnabled, tasks, partial),
+                        new InventoryReport(name, Version, DateTime.UtcNow, historyEnabled, tasks, partial, collectedUtc),
                         stoppingToken);
                     nextInventory = DateTime.UtcNow + inventoryEvery;
                     _log.LogDebug("Sent {Count} tasks{Partial}", tasks.Count, partial ? " (partial)" : "");

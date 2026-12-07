@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Xml.Linq;
 using Microsoft.Extensions.Options;
 using Microsoft.Win32.TaskScheduler;
 using TaskFleet.Shared;
@@ -103,7 +106,10 @@ public sealed class TaskInventory
 
     private TaskSnapshot Describe(Microsoft.Win32.TaskScheduler.Task task, string path)
     {
-        string? runAs = null, author = null, actions = null, triggers = null, xml = null;
+        string? runAs = null, author = null, actions = null, triggers = null, xml = null, scheduleKey = null;
+        var nextRun = ToUtc(task.NextRunTime);   // read once: the column and, when vouched for, the start owed
+        DateTime? nextStart = null;
+        TimeSpan? randomDelay = null;
 
         // The definition can be unreadable (newer schema, access denied) while the basic
         // properties still work. Keep what we can get.
@@ -115,7 +121,16 @@ public sealed class TaskInventory
             author = definition.RegistrationInfo.Author;
             actions = string.Join("; ", definition.Actions.Select(a => a.ToString()));
             triggers = string.Join("; ", definition.Triggers.Select(TriggerText.Describe));
-            if (_options.SendDefinitionXml) xml = task.Xml;
+            var fullXml = task.Xml;
+            if (_options.SendDefinitionXml) xml = fullXml;
+            scheduleKey = ScheduleKey(fullXml);
+
+            // The next start is vouched for only when it can be trusted. Windows lets a disabled
+            // trigger shape NextRunTime, so one disabled trigger means unknown; logon, boot and
+            // event triggers owe no start at all.
+            var timed = definition.Triggers.Where(TriggerText.HasRandomDelay).ToList();
+            randomDelay = timed.Count == 0 ? TimeSpan.Zero : timed.Max(t => ((ITriggerDelay)t).Delay);
+            if (timed.Count > 0 && definition.Triggers.All(t => t.Enabled)) nextStart = nextRun;
         }
         catch (Exception ex)
         {
@@ -133,9 +148,22 @@ public sealed class TaskInventory
             Triggers: triggers,
             LastRunUtc: ToUtc(task.LastRunTime),
             LastResult: task.LastTaskResult,
-            NextRunUtc: ToUtc(task.NextRunTime),
+            NextRunUtc: nextRun,
             MissedRuns: task.NumberOfMissedRuns,
-            DefinitionXml: xml);
+            DefinitionXml: xml,
+            NextStartUtc: nextStart,
+            RandomDelay: randomDelay,
+            ScheduleKey: scheduleKey);
+    }
+
+    // The Triggers element carries start and end boundaries, repetition, delays and each trigger's
+    // enabled flag, so its hash changes when the schedule does and not otherwise. The trigger text
+    // cannot tell today's "Daily at 10:00" from tomorrow's.
+    private static string ScheduleKey(string xml)
+    {
+        var triggers = XDocument.Parse(xml).Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Triggers");
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(triggers?.ToString(SaveOptions.DisableFormatting) ?? ""));
+        return Convert.ToHexString(bytes)[..16];
     }
 
     // Task Scheduler reports "never" as a date in 1899 or 1999 depending on the property.
