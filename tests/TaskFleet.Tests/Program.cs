@@ -389,6 +389,10 @@ Check("elapsed: one day exactly", ScheduleText.Elapsed(TimeSpan.FromDays(1)), "1
     Check("overdue: a far-off due time does not throw", Overdue.Decide(true, "Ready", DateTime.MaxValue, after, none, hour, null, null), false);
     Check("overdue: a huge random delay does not throw", Overdue.Decide(true, "Ready", d1, after, TimeSpan.MaxValue, hour, null, null), false);
     Check("overdue: a negative random delay is unknown", Overdue.Decide(true, "Ready", d1, after, TimeSpan.FromSeconds(-1), hour, null, null), false);
+    // The delay stretches the grace, it does not switch the check off: at the boundary, and either side of it.
+    Check("overdue: past grace plus delay", Overdue.Decide(true, "Ready", d1, d1.AddHours(5).AddMinutes(1), TimeSpan.FromHours(4), hour, null, null), true);
+    Check("overdue: exactly at grace plus delay", Overdue.Decide(true, "Ready", d1, d1.AddHours(5), TimeSpan.FromHours(4), hour, null, null), true);
+    Check("overdue: a second before that", Overdue.Decide(true, "Ready", d1, d1.AddHours(5).AddSeconds(-1), TimeSpan.FromHours(4), hour, null, null), false);
     Check("delay: seconds back to a span", Overdue.Delay(14400), TimeSpan.FromHours(4));
     Check("delay: none stored", Overdue.Delay(null), null);
     Check("delay: negative is unknown", Overdue.Delay(-1), null);

@@ -20,9 +20,9 @@ public static class Overdue
         if (scheduleChanged || recreated || due is null) return nextStart;
         // The start happened; on to the next one.
         if (lastRun >= due || newestStart >= due) return nextStart;
-        // Held, behind the observation or still ahead of it. For an unchanged schedule the scheduler
-        // moves on only after a run, so following it without one would lose the miss that matters:
-        // a walk that began before the start and read the task after it.
+        // Held, behind the observation or still ahead of it. Once a slot passes the scheduler moves
+        // the next start on whether or not anything ran, so following it without a run would lose
+        // the miss that matters: a walk that began before the start and read the task after it.
         return due;
     }
 

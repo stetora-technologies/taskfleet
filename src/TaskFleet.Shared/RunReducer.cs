@@ -13,7 +13,10 @@ public static class RunStatus
     public static bool IsProblem(string? status) =>
         status is Failed or Terminated or TimedOut or Missed;
 
-    /// <summary>A run that began. A skipped launch (322) and a missed start (153) are records of one that did not.</summary>
+    /// <summary>
+    /// A run that began. A skipped launch (322) and a missed start (153) are records of one that did
+    /// not. Db.StartStatuses is the same list in SQL; the smoke run pins both.
+    /// </summary>
     public static bool IsStart(string? status) =>
         status is Running or Success or Failed or Terminated or TimedOut;
 }

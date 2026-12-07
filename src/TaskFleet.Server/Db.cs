@@ -226,8 +226,9 @@ public sealed class Db
                 // "Has not run" after a real result means the task was re-created. The same value again
                 // is a task that still has not run, whatever the event log says about it.
                 var recreated = t.LastResult == TaskHealth.HasNotRun && before is { Result: int prev } && prev != TaskHealth.HasNotRun;
+                // The newest start is read only when a due time is held: that is the one rule that needs it.
                 var due = Overdue.NextDue(before?.Due, t.NextStartUtc, report.CollectedUtc, t.LastRunUtc,
-                    NewestRunUtc(con, tx, serverId, t.Path, StartStatuses), t.Enabled,
+                    before?.Due is null ? null : NewestRunUtc(con, tx, serverId, t.Path, StartStatuses), t.Enabled,
                     scheduleChanged: before is { } b && b.ScheduleKey != t.ScheduleKey, recreated);
                 using var cmd = Command(con, tx, """
                     INSERT INTO tasks (server_id, path, name, enabled, state, run_as, author, actions, triggers,
@@ -476,7 +477,8 @@ public sealed class Db
     // stale, and a failure that opened nothing still makes an older success no recovery.
     private static DateTime? NewestRunUtc(SqliteConnection con, SqliteTransaction tx, long serverId, string path, string statuses)
     {
-        using var cmd = Command(con, tx, $"SELECT MAX(started_utc) FROM runs WHERE server_id = $server AND task_path = $path AND status IN ({statuses})",
+        // Newest first through the task index, so the scan stops at the first row with a wanted status.
+        using var cmd = Command(con, tx, $"SELECT started_utc FROM runs WHERE server_id = $server AND task_path = $path AND status IN ({statuses}) ORDER BY started_utc DESC LIMIT 1",
             ("$server", serverId), ("$path", path));
         return cmd.ExecuteScalar() is string s ? ParseIso(s) : null;
     }

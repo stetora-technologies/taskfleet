@@ -90,9 +90,9 @@ chk "p5 null event list is 400"          "$(post ingest/events "$P5" | tail -1)"
 # --- overdue: a scheduled start that passed with no start recorded, confirmed by a later report ---
 # Times are synthetic; the server never looks at its own clock for this. Grace is the default hour.
 # Collected and sent differ on purpose: the rule must read the collection time.
-otask() { printf '{"path":"\\\\Ops\\\\%s","name":"%s","enabled":true,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":"Daily at 10:00","lastRunUtc":"%s","lastResult":0,"nextRunUtc":"%s","missedRuns":0,"definitionXml":null,"nextStartUtc":"%s","randomDelay":"00:00:00","scheduleKey":"%s"}' "$1" "$1" "$2" "$3" "$3" "$4"; }
-orep() { printf '{"server":"WIN-SMOKE13","agentVersion":"0.4.0","sentUtc":"%s","collectedUtc":"%s","historyLogEnabled":true,"tasks":[%s],"partial":%s}' "$2" "$1" "$3" "${4:-false}"; }
-due_of() { get tasks | jq -r ".[] | select(.server==\"WIN-SMOKE13\" and .name==\"$1\") | .health + \" \" + ((.dueUtc // \"none\")[0:19])"; }
+otask() { printf '{"path":"\\\\Ops\\\\%s","name":"%s","enabled":true,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":"Daily at 10:00","lastRunUtc":"%s","lastResult":0,"nextRunUtc":"%s","missedRuns":0,"definitionXml":null,"nextStartUtc":"%s","randomDelay":"%s","scheduleKey":"%s"}' "$1" "$1" "$2" "$3" "$3" "${5:-00:00:00}" "$4"; }
+orep() { printf '{"server":"%s","agentVersion":"0.4.0","sentUtc":"%s","collectedUtc":"%s","historyLogEnabled":true,"tasks":[%s],"partial":%s}' "${OSRV:-WIN-SMOKE13}" "$2" "$1" "$3" "${4:-false}"; }
+due_of() { get tasks | jq -r ".[] | select(.server==\"${OSRV:-WIN-SMOKE13}\" and .name==\"$1\") | .health + \" \" + ((.dueUtc // \"none\")[0:19])"; }
 T1=$(otask Nightly 2029-12-31T10:00:05Z 2030-01-01T10:00:00Z k1); R1=$(orep 2030-01-01T09:00:00Z 2030-01-01T09:00:30Z "$T1")
 chk "o1 first report accepted"                   "$(post ingest/inventory "$R1" | tail -1)" 200
 chk "o1 due time taken, not overdue yet"         "$(due_of Nightly)" "ok 2030-01-01T10:00:00"
@@ -114,7 +114,8 @@ chk "o5 due time held through the straddle"      "$(due_of Nightly)" "ok 2030-01
 R6=$(orep 2030-01-02T16:30:00Z 2030-01-02T16:30:30Z "$T5")
 chk "o6 confirmed after the grace"               "$(post ingest/inventory "$R6" | tail -1)" 200
 chk "o6 overdue"                                 "$(due_of Nightly)" "overdue 2030-01-02T15:00:00"
-L=$(task Legacy)
+# An old agent's task, next run time and all: nothing but the vouched-for start may set a due time.
+L='{"path":"\\Ops\\Legacy","name":"Legacy","enabled":true,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":"Daily at 10:00","lastRunUtc":null,"lastResult":null,"nextRunUtc":"2030-01-03T10:00:00Z","missedRuns":0,"definitionXml":null}'
 RL="{\"server\":\"WIN-SMOKE13\",\"agentVersion\":\"0.3.0\",\"sentUtc\":\"2030-01-02T16:31:00Z\",\"historyLogEnabled\":true,\"tasks\":[$L],\"partial\":true}"
 chk "o7 an old agent's report accepted"          "$(post ingest/inventory "$RL" | tail -1)" 200
 chk "o7 it owes nothing"                         "$(due_of Legacy)" "never_run none"
@@ -133,6 +134,35 @@ EVB="{\"server\":\"WIN-SMOKE13\",\"events\":[
 {\"recordId\":1302,\"eventId\":102,\"timeUtc\":\"2020-01-01T10:00:40Z\",\"taskPath\":\"$PB\",\"instanceId\":\"$IB\",\"resultCode\":null,\"actionName\":null,\"userContext\":null}]}"
 chk "o9 a late start arrives through the event log" "$(post ingest/events "$EVB" | head -1)" '{"accepted":2}'
 chk "o9 cleared by the run row, no report needed"   "$(due_of Backup)" "ok 2020-01-01T10:00:00"
+# A random delay stretches the grace. A skipped launch (322) and a missed start (153) are not starts:
+# the due time stays held through both, on the read side and when the next report comes in.
+TR=$(otask Report 2030-01-04T10:00:05Z 2030-01-05T10:00:00Z r1 04:00:00); RR1=$(orep 2030-01-05T09:00:00Z 2030-01-05T09:00:30Z "$TR" true)
+chk "o10 a task with a four-hour random delay"      "$(post ingest/inventory "$RR1" | tail -1)" 200
+RR2=$(orep 2030-01-05T11:30:00Z 2030-01-05T11:30:30Z "$TR" true)
+chk "o10 inside grace plus delay"                   "$(post ingest/inventory "$RR2" | tail -1)" 200
+chk "o10 not overdue yet"                           "$(due_of Report)" "ok 2030-01-05T10:00:00"
+RR3=$(orep 2030-01-05T15:30:00Z 2030-01-05T15:30:30Z "$TR" true)
+chk "o10 past grace plus delay"                     "$(post ingest/inventory "$RR3" | tail -1)" 200
+chk "o10 overdue"                                   "$(due_of Report)" "overdue 2030-01-05T10:00:00"
+PR='\\Ops\\Report'; IR=7f3c2a10-aaaa-bbbb-cccc-000000000014
+EVR="{\"server\":\"WIN-SMOKE13\",\"events\":[{\"recordId\":1401,\"eventId\":322,\"timeUtc\":\"2030-01-05T10:00:00Z\",\"taskPath\":\"$PR\",\"instanceId\":\"$IR\",\"resultCode\":null,\"actionName\":null,\"userContext\":null}]}"
+chk "o11 a launch refused at the due time"          "$(post ingest/events "$EVR" | head -1)" '{"accepted":1}'
+chk "o11 a skipped launch is not a start"           "$(due_of Report)" "overdue 2030-01-05T10:00:00"
+EVM="{\"server\":\"WIN-SMOKE13\",\"events\":[{\"recordId\":1402,\"eventId\":153,\"timeUtc\":\"2030-01-05T10:00:05Z\",\"taskPath\":\"$PR\",\"instanceId\":null,\"resultCode\":null,\"actionName\":null,\"userContext\":null}]}"
+chk "o11 a missed start at the due time"            "$(post ingest/events "$EVM" | head -1)" '{"accepted":1}'
+TR2=$(otask Report 2030-01-04T10:00:05Z 2030-01-06T10:00:00Z r1 04:00:00); RR4=$(orep 2030-01-05T16:00:00Z 2030-01-05T16:00:30Z "$TR2" true)
+chk "o11 the next report after the miss"            "$(post ingest/inventory "$RR4" | tail -1)" 200
+chk "o11 a missed start is not one either: held"    "$(due_of Report)" "failing 2030-01-05T10:00:00"
+# A task gone from a complete scan owes nothing; back again, it starts fresh rather than overdue.
+OSRV=WIN-SMOKE14
+TG=$(otask Gone 2030-01-04T10:00:05Z 2030-01-05T10:00:00Z g1); RG1=$(orep 2030-01-05T09:00:00Z 2030-01-05T09:00:30Z "$TG")
+chk "o12 a task with a due time"                    "$(post ingest/inventory "$RG1" | tail -1)" 200
+RG2=$(orep 2030-01-05T11:30:00Z 2030-01-05T11:30:30Z "")
+chk "o12 a complete scan without it"                "$(post ingest/inventory "$RG2" | tail -1)" 200
+TG2=$(otask Gone 2030-01-04T10:00:05Z 2030-01-06T10:00:00Z g1); RG3=$(orep 2030-01-05T12:00:00Z 2030-01-05T12:00:30Z "$TG2")
+chk "o12 back again"                                "$(post ingest/inventory "$RG3" | tail -1)" 200
+chk "o12 starts fresh, not overdue from before"     "$(due_of Gone)" "ok 2030-01-06T10:00:00"
+unset OSRV
 
 # --- key roles ---
 INGEST_KEY=${INGEST_KEY:-}; DASHBOARD_KEY=${DASHBOARD_KEY:-}

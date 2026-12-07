@@ -101,10 +101,11 @@ LOG="$OUT/server1.log"; start_server
 tests/smoke/smoke.sh
 stop_server
 
-# 2. Alerts on, sink down. The task already failing is noted, not announced.
+# 2. Alerts on, sink down. The two tasks already failing (NightlyExport's exit code 1, Report's
+# missed start from the overdue probes) are noted, not announced.
 LOG="$OUT/server2.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
 for _ in $(seq 1 20); do grep -q "already failing" "$LOG" && break; sleep 0.5; done
-grep -q "1 already failing" "$LOG" && echo "PASS first start with alerts notes the failing task quietly" \
+grep -q "2 already failing" "$LOG" && echo "PASS first start with alerts notes the failing tasks quietly" \
   || { echo "FAIL seeding line missing:"; grep -i alert "$LOG" || true; exit 1; }
 tests/smoke/alerts.sh ingest
 # The first webhook attempt must be on record before the restart: that is what proves the retry survives it.
@@ -176,6 +177,6 @@ LOG="$OUT/server7.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinute
 tests/smoke/alerts.sh pruned
 # Back on with the default grace, and the start row that cleared Backup survived the prune.
 h=$(curl -s -H "X-Api-Key: $KEY" "$BASE/api/tasks" | jq -r '.[] | select(.server=="WIN-SMOKE13") | .name + "=" + .health' | sort | paste -sd' ' -)
-[ "$h" = "Backup=ok Legacy=never_run Nightly=overdue" ] && echo "PASS retention keeps the start a due time rests on" \
+[ "$h" = "Backup=ok Legacy=never_run Nightly=overdue Report=failing" ] && echo "PASS retention keeps the start a due time rests on" \
   || { echo "FAIL after the prune: $h"; exit 1; }
 stop_server
