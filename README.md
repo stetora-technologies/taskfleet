@@ -14,6 +14,7 @@ run events and reports them to a self-hosted server. Nothing about the existing 
 - Catches failures that leave "last run result" untouched: logon failures after a password
   change, missed starts, runs stopped on their time limit.
 - Shows which agents have gone quiet.
+- Shows tasks that have stopped running when they should.
 - Sends an email or a webhook when a task starts failing, when it recovers, and when an agent
   goes quiet.
 
@@ -139,6 +140,19 @@ can lose the oldest events. Raising that log's maximum size fixes it.
 read, the agent still sends what it got and marks the report partial. The server updates those
 tasks and leaves the rest alone. Only a complete scan removes tasks that have gone.
 
+**A task that stops running shows as Overdue.** Task Scheduler says when a task is next due. If a
+later report from the agent, collected an hour after that time, still shows no start, the task
+is Overdue until a start is recorded. The hour is `OverdueAfterMinutes`; 0 turns the check off, and
+a trigger's random delay is added on top. Only tasks with a time-based trigger qualify, and only
+while every trigger is enabled, because Windows lets a disabled trigger shape the next-run time;
+logon, boot and event triggers owe nothing. The check is confirmed by the agent's own report,
+never by the server's clock, so a quiet agent flags nothing new, and agents older than 0.4 never
+flag at all. One common cause is a task set to run only when its user is logged on, on a machine
+where nobody is. A run that overruns its next slot leaves that slot missed, so the task reads
+Overdue from the run's end until the next start. A task re-registered on a cadence, as deployment
+tools do, starts a fresh deadline each time and may never flag. A clock change can hold a deadline
+an hour past a run that satisfied it, once a year, until the next run.
+
 ## Alerts
 
 Set an email relay, a webhook, or both in the server's `appsettings.json`:
@@ -147,6 +161,7 @@ Set an email relay, a webhook, or both in the server's `appsettings.json`:
 "TaskFleet": {
   "PublicUrl": "http://taskfleet:5080",
   "QuietAfterMinutes": 15,
+  "OverdueAfterMinutes": 60,
   "Email": { "Host": "smtp.example.com", "Port": 587, "StartTls": true, "User": "", "Password": "",
              "From": "taskfleet@example.com", "To": "ops@example.com" },
   "WebhookUrl": ""
@@ -218,7 +233,7 @@ missed start is a run of its own.
 
 Early. One server and one agent have run together, on one Windows machine, for one evening.
 
-Checked: the run-building rules, the schedule wording and the alert rules (183 checks in `tests`), the server's
+Checked: the run-building rules, the schedule wording and the alert rules (222 checks in `tests`), the server's
 API and SQL end to end against a real SQLite database, the dashboard in a browser, and the agent
 on a real Windows machine. It listed the tasks, read the task log, shipped the backlog of events,
 and the dashboard showed one real failure that Task Scheduler itself reported as "completed".
@@ -233,3 +248,4 @@ Not yet checked:
 - Non-English Windows. The schedule text is built from each trigger's fields rather than the
   system's wording, which should make it read the same everywhere, but nobody has looked.
 - Email through a real relay with STARTTLS and a password.
+- Overdue on a real schedule. The rule is checked with synthetic reports; the first real run is the VM.

@@ -41,6 +41,12 @@ public sealed class Db
             definition_xml TEXT,
             present        INTEGER NOT NULL DEFAULT 1,
             updated_utc    TEXT,
+            -- v0.4: the scheduled start still owed, when the agent last looked, its random delay in
+            -- seconds, and a hash of its schedule. Null means unknown, and unknown is never overdue.
+            due_utc        TEXT,
+            observed_utc   TEXT,
+            random_delay_s INTEGER,
+            schedule_key   TEXT,
             UNIQUE (server_id, path)
         );
 
@@ -129,14 +135,19 @@ public sealed class Db
         ) WITHOUT ROWID;
         """;
 
-    private const string TaskColumns = """
+    private const string TaskColumns = $"""
         SELECT t.id, s.name, t.path, t.name, t.enabled, t.state, t.run_as, t.triggers, t.actions,
-               t.last_run_utc, t.last_result, t.next_run_utc, t.missed_runs, lr.status, lr.note
+               t.last_run_utc, t.last_result, t.next_run_utc, t.missed_runs, lr.status, lr.note,
+               t.due_utc, t.observed_utc, t.random_delay_s, ls.started_utc
         FROM tasks t
         JOIN servers s ON s.id = t.server_id
         LEFT JOIN runs lr ON lr.id = (
             SELECT r.id FROM runs r
             WHERE r.server_id = t.server_id AND r.task_path = t.path AND r.status <> 'skipped'
+            ORDER BY r.started_utc DESC LIMIT 1)
+        LEFT JOIN runs ls ON ls.id = (
+            SELECT r.id FROM runs r
+            WHERE r.server_id = t.server_id AND r.task_path = t.path AND r.status IN ({StartStatuses})
             ORDER BY r.started_utc DESC LIMIT 1)
         """;
 
@@ -157,13 +168,18 @@ public sealed class Db
         using var cmd = Command(con, null, Schema);
         cmd.ExecuteNonQuery();
 
-        // v0.1 databases predate these columns, and SQLite has no ADD COLUMN IF NOT EXISTS. Servers
-        // from before the column have no enrolment time, which reads as "long ago": nothing is quiet.
-        foreach (var column in new[] { "quiet_since_utc", "first_seen_utc" })
+        // Columns added after v0.1 (servers) and after v0.3 (tasks); SQLite has no ADD COLUMN IF NOT EXISTS.
+        // Servers from before first_seen_utc have no enrolment time, which reads as "long ago": nothing is quiet.
+        foreach (var (table, column, type) in new[]
         {
-            using var check = Command(con, null, "SELECT COUNT(*) FROM pragma_table_info('servers') WHERE name = $name", ("$name", column));
+            ("servers", "quiet_since_utc", "TEXT"), ("servers", "first_seen_utc", "TEXT"),
+            ("tasks", "due_utc", "TEXT"), ("tasks", "observed_utc", "TEXT"),
+            ("tasks", "random_delay_s", "INTEGER"), ("tasks", "schedule_key", "TEXT"),
+        })
+        {
+            using var check = Command(con, null, $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $name", ("$name", column));
             if ((long)check.ExecuteScalar()! == 0)
-                Exec(con, null, $"ALTER TABLE servers ADD COLUMN {column} TEXT");
+                Exec(con, null, $"ALTER TABLE {table} ADD COLUMN {column} {type}");
         }
     }
 
@@ -207,31 +223,37 @@ public sealed class Db
             foreach (var t in report.Tasks)
             {
                 var before = StoredResult(con, tx, serverId, t.Path);
+                // "Has not run" after a real result means the task was re-created. The same value again
+                // is a task that still has not run, whatever the event log says about it.
+                var recreated = t.LastResult == TaskHealth.HasNotRun && before is { Result: int prev } && prev != TaskHealth.HasNotRun;
+                var due = Overdue.NextDue(before?.Due, t.NextStartUtc, report.CollectedUtc, t.LastRunUtc,
+                    NewestRunUtc(con, tx, serverId, t.Path, StartStatuses), t.Enabled,
+                    scheduleChanged: before is { } b && b.ScheduleKey != t.ScheduleKey, recreated);
                 using var cmd = Command(con, tx, """
                     INSERT INTO tasks (server_id, path, name, enabled, state, run_as, author, actions, triggers,
                                        last_run_utc, last_result, next_run_utc, missed_runs, definition_xml,
-                                       present, updated_utc)
+                                       present, updated_utc, due_utc, observed_utc, random_delay_s, schedule_key)
                     VALUES ($server, $path, $name, $enabled, $state, $runAs, $author, $actions, $triggers,
-                            $lastRun, $lastResult, $nextRun, $missed, $xml, 1, $now)
+                            $lastRun, $lastResult, $nextRun, $missed, $xml, 1, $now, $due, $observed, $randomDelay, $key)
                     ON CONFLICT (server_id, path) DO UPDATE SET
                         name = excluded.name, enabled = excluded.enabled, state = excluded.state,
                         run_as = excluded.run_as, author = excluded.author, actions = excluded.actions,
                         triggers = excluded.triggers, last_run_utc = excluded.last_run_utc,
                         last_result = excluded.last_result, next_run_utc = excluded.next_run_utc,
                         missed_runs = excluded.missed_runs, definition_xml = excluded.definition_xml,
-                        present = 1, updated_utc = excluded.updated_utc
+                        present = 1, updated_utc = excluded.updated_utc, due_utc = excluded.due_utc,
+                        observed_utc = excluded.observed_utc, random_delay_s = excluded.random_delay_s,
+                        schedule_key = excluded.schedule_key
                     """,
                     ("$server", serverId), ("$path", t.Path), ("$name", t.Name), ("$enabled", t.Enabled),
                     ("$state", t.State), ("$runAs", t.RunAs), ("$author", t.Author), ("$actions", t.Actions),
                     ("$triggers", t.Triggers), ("$lastRun", Iso(t.LastRunUtc)), ("$lastResult", t.LastResult),
                     ("$nextRun", Iso(t.NextRunUtc)), ("$missed", t.MissedRuns), ("$xml", t.DefinitionXml),
-                    ("$now", now));
+                    ("$now", now), ("$due", Iso(due)), ("$observed", Iso(report.CollectedUtc)),
+                    ("$randomDelay", t.RandomDelay is { } delay && delay >= TimeSpan.Zero ? delay.Ticks / TimeSpan.TicksPerSecond : (long?)null), ("$key", t.ScheduleKey));
                 cmd.ExecuteNonQuery();
                 if (!report.HistoryLogEnabled) TrackFromLastResult(con, tx, serverId, t, firstSeen);
-                // "Has not run" after a real result means the task was re-created. The same value again
-                // is a task that still has not run, whatever the event log says about it.
-                if (t.LastResult == TaskHealth.HasNotRun && before is { Result: int prev } && prev != TaskHealth.HasNotRun)
-                    reset.Add(t.Path);
+                if (recreated) reset.Add(t.Path);
             }
 
             // A task that is gone, disabled or re-created ends its incident without a word.
@@ -240,6 +262,9 @@ public sealed class Db
                 WHERE server_id = $server AND closed_utc IS NULL AND task_path IN (
                     SELECT path FROM tasks WHERE server_id = $server AND (present = 0 OR enabled = 0))
                 """, ("$now", now), ("$server", serverId));
+            // A task that is gone owes nothing. Cleared here, after the loop has marked the reported
+            // ones present again; in the sweep before it, this would wipe every held deadline.
+            Exec(con, tx, "UPDATE tasks SET due_utc = NULL WHERE server_id = $server AND present = 0", ("$server", serverId));
             foreach (var path in reset)
                 Exec(con, tx, "UPDATE incidents SET closed_utc = $now, closed_reason = 'cleared' WHERE server_id = $server AND task_path = $path AND closed_utc IS NULL",
                     ("$now", now), ("$server", serverId), ("$path", path));
@@ -323,11 +348,19 @@ public sealed class Db
             Exec(con, null, "DELETE FROM transitions WHERE incident_id NOT IN (SELECT id FROM incidents)");
 
             // A run an incident still points at stays, however old: the alert text and the dashboard
-            // read it, and its row id would otherwise be handed to some later run.
-            Exec(con, null, """
+            // read it, and its row id would otherwise be handed to some later run. So does the newest
+            // start at or after a task's due time: it is what keeps that task from reading overdue, and
+            // a quiet agent sends nothing to replace it.
+            Exec(con, null, $"""
                 DELETE FROM runs WHERE started_utc < $cutoff AND id NOT IN (
                     SELECT opened_run_id FROM incidents WHERE opened_run_id IS NOT NULL
-                    UNION SELECT closed_run_id FROM incidents WHERE closed_run_id IS NOT NULL)
+                    UNION SELECT closed_run_id FROM incidents WHERE closed_run_id IS NOT NULL
+                    UNION SELECT proof.id FROM tasks t JOIN runs proof ON proof.id = (
+                        SELECT r.id FROM runs r
+                        WHERE r.server_id = t.server_id AND r.task_path = t.path
+                          AND r.status IN ({StartStatuses}) AND r.started_utc >= t.due_utc
+                        ORDER BY r.started_utc DESC LIMIT 1)
+                    WHERE t.due_utc IS NOT NULL)
                 """, ("$cutoff", runCutoff));
             Exec(con, null, "DELETE FROM events WHERE time_utc < $cutoff", ("$cutoff", eventCutoff));
         }
@@ -436,6 +469,8 @@ public sealed class Db
 
     private const string SuccessStatuses = "'success'";
     private const string ProblemStatuses = "'failed', 'terminated', 'timed_out', 'missed'";
+    // A run that began. A skipped launch and a missed start are records of one that did not; see RunStatus.IsStart.
+    private const string StartStatuses = "'running', 'success', 'failed', 'terminated', 'timed_out'";
 
     // From the runs, not the incidents: a success that closed nothing still makes an older failure
     // stale, and a failure that opened nothing still makes an older success no recovery.
@@ -459,12 +494,12 @@ public sealed class Db
         return cmd.ExecuteScalar() is string s ? ParseIso(s) : DateTime.MinValue;
     }
 
-    private static (int? Result, DateTime? RunUtc)? StoredResult(SqliteConnection con, SqliteTransaction tx, long serverId, string path)
+    private static (int? Result, DateTime? RunUtc, DateTime? Due, string? ScheduleKey)? StoredResult(SqliteConnection con, SqliteTransaction tx, long serverId, string path)
     {
-        using var cmd = Command(con, tx, "SELECT last_result, last_run_utc FROM tasks WHERE server_id = $server AND path = $path",
+        using var cmd = Command(con, tx, "SELECT last_result, last_run_utc, due_utc, schedule_key FROM tasks WHERE server_id = $server AND path = $path",
             ("$server", serverId), ("$path", path));
         using var r = cmd.ExecuteReader();
-        return r.Read() ? (Int(r, 0), Date(r, 1)) : null;
+        return r.Read() ? (Int(r, 0), Date(r, 1), Date(r, 2), Text(r, 3)) : null;
     }
 
     // ---- alerts ----
@@ -741,17 +776,17 @@ public sealed class Db
         return list;
     }
 
-    public List<TaskRow> GetTasks()
+    public List<TaskRow> GetTasks(TimeSpan overdueGrace)
     {
         using var con = Open();
         using var cmd = Command(con, null, TaskColumns + " WHERE t.present = 1 ORDER BY s.name, t.path");
         using var r = cmd.ExecuteReader();
         var list = new List<TaskRow>();
-        while (r.Read()) list.Add(ReadTask(r));
+        while (r.Read()) list.Add(ReadTask(r, overdueGrace));
         return list;
     }
 
-    public TaskDetail? GetTask(long id)
+    public TaskDetail? GetTask(long id, TimeSpan overdueGrace)
     {
         using var con = Open();
 
@@ -760,7 +795,7 @@ public sealed class Db
         using (var r = cmd.ExecuteReader())
         {
             if (!r.Read()) return null;
-            task = ReadTask(r);
+            task = ReadTask(r, overdueGrace);
         }
 
         long serverId;
@@ -795,12 +830,15 @@ public sealed class Db
         return new TaskDetail(task, author, xml, runs);
     }
 
-    private static TaskRow ReadTask(SqliteDataReader r)
+    private static TaskRow ReadTask(SqliteDataReader r, TimeSpan overdueGrace)
     {
         var enabled = r.GetInt64(4) != 0;
         var state = Text(r, 5);
         var lastResult = Int(r, 10);
         var lastRunStatus = Text(r, 13);
+        // 64-bit on the way back: through Int, a long delay would wrap negative and read as early.
+        var randomDelay = Overdue.Delay(r.IsDBNull(17) ? null : r.GetInt64(17));
+        var overdue = Overdue.Decide(enabled, state, Date(r, 15), Date(r, 16), randomDelay, overdueGrace, Date(r, 9), Date(r, 18));
         return new TaskRow(
             Id: r.GetInt64(0),
             Server: r.GetString(1),
@@ -816,9 +854,10 @@ public sealed class Db
             LastResultText: lastResult is int code ? RunReducer.FormatCode(code) : null,
             NextRunUtc: Date(r, 11),
             MissedRuns: (int)r.GetInt64(12),
-            Health: TaskHealth.Compute(enabled, state, lastRunStatus, lastResult),
+            Health: TaskHealth.Compute(enabled, state, lastRunStatus, lastResult, overdue),
             LastRunStatus: lastRunStatus,
-            LastRunNote: Text(r, 14));
+            LastRunNote: Text(r, 14),
+            DueUtc: Date(r, 15));
     }
 
     // ---- helpers ----

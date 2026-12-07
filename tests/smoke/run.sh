@@ -164,11 +164,18 @@ grep -q "Dropped 1 unsent" "$LOG" && echo "PASS the waiting delivery is dropped"
 tests/smoke/alerts.sh off
 stop_server
 start_sink
-LOG="$OUT/server6.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60
+LOG="$OUT/server6.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60 --TaskFleet:OverdueAfterMinutes=0
 tests/smoke/alerts.sh rearmed
+# With the grace at 0 the check is off: the task smoke.sh left overdue reads ok on this start.
+h=$(curl -s -H "X-Api-Key: $KEY" "$BASE/api/tasks" | jq -r '.[] | select(.server=="WIN-SMOKE13" and .name=="Nightly") | .health')
+[ "$h" = ok ] && echo "PASS OverdueAfterMinutes=0 turns the check off" || { echo "FAIL overdue shown with the check off: $h"; exit 1; }
 stop_server
 
 # 7. Retention of one day: old runs go, except the one an open incident still points at.
 LOG="$OUT/server7.log"; start_server "${ALERTS[@]}" --TaskFleet:QuietAfterMinutes=60 --TaskFleet:RetentionDays=1
 tests/smoke/alerts.sh pruned
+# Back on with the default grace, and the start row that cleared Backup survived the prune.
+h=$(curl -s -H "X-Api-Key: $KEY" "$BASE/api/tasks" | jq -r '.[] | select(.server=="WIN-SMOKE13") | .name + "=" + .health' | sort | paste -sd' ' -)
+[ "$h" = "Backup=ok Legacy=never_run Nightly=overdue" ] && echo "PASS retention keeps the start a due time rests on" \
+  || { echo "FAIL after the prune: $h"; exit 1; }
 stop_server

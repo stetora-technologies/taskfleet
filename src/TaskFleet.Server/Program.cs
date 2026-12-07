@@ -97,9 +97,10 @@ api.MapPost("/ingest/events", (EventBatch batch, Db db) =>
 });
 
 api.MapGet("/servers", (Db db) => db.GetServers(TimeSpan.FromMinutes(Math.Max(1, settings.QuietAfterMinutes))));
-api.MapGet("/tasks", (Db db) => db.GetTasks());
+var overdueGrace = TimeSpan.FromMinutes(settings.OverdueAfterMinutes);
+api.MapGet("/tasks", (Db db) => db.GetTasks(overdueGrace));
 api.MapGet("/tasks/{id:long}", (long id, Db db) =>
-    db.GetTask(id) is { } detail ? Results.Ok(detail) : Results.NotFound());
+    db.GetTask(id, overdueGrace) is { } detail ? Results.Ok(detail) : Results.NotFound());
 
 app.Run();
 return 0;

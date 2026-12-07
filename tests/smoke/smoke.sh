@@ -87,6 +87,53 @@ chk "p3 A still there"                   "$(names WIN-SMOKE03)" '["A"]'
 chk "p4 null task list is 400"           "$(post ingest/inventory "$P4" | tail -1)" 400
 chk "p5 null event list is 400"          "$(post ingest/events "$P5" | tail -1)" 400
 
+# --- overdue: a scheduled start that passed with no start recorded, confirmed by a later report ---
+# Times are synthetic; the server never looks at its own clock for this. Grace is the default hour.
+# Collected and sent differ on purpose: the rule must read the collection time.
+otask() { printf '{"path":"\\\\Ops\\\\%s","name":"%s","enabled":true,"state":"Ready","runAs":null,"author":null,"actions":null,"triggers":"Daily at 10:00","lastRunUtc":"%s","lastResult":0,"nextRunUtc":"%s","missedRuns":0,"definitionXml":null,"nextStartUtc":"%s","randomDelay":"00:00:00","scheduleKey":"%s"}' "$1" "$1" "$2" "$3" "$3" "$4"; }
+orep() { printf '{"server":"WIN-SMOKE13","agentVersion":"0.4.0","sentUtc":"%s","collectedUtc":"%s","historyLogEnabled":true,"tasks":[%s],"partial":%s}' "$2" "$1" "$3" "${4:-false}"; }
+due_of() { get tasks | jq -r ".[] | select(.server==\"WIN-SMOKE13\" and .name==\"$1\") | .health + \" \" + ((.dueUtc // \"none\")[0:19])"; }
+T1=$(otask Nightly 2029-12-31T10:00:05Z 2030-01-01T10:00:00Z k1); R1=$(orep 2030-01-01T09:00:00Z 2030-01-01T09:00:30Z "$T1")
+chk "o1 first report accepted"                   "$(post ingest/inventory "$R1" | tail -1)" 200
+chk "o1 due time taken, not overdue yet"         "$(due_of Nightly)" "ok 2030-01-01T10:00:00"
+R1b=$(orep 2030-01-01T10:59:00Z 2030-01-01T11:01:00Z "$T1")
+chk "o1b collected inside the grace, sent after" "$(post ingest/inventory "$R1b" | tail -1)" 200
+chk "o1b the collection time counts"             "$(due_of Nightly)" "ok 2030-01-01T10:00:00"
+T2=$(otask Nightly 2029-12-31T10:00:05Z 2030-01-02T10:00:00Z k1); R2=$(orep 2030-01-01T11:30:00Z 2030-01-01T11:30:30Z "$T2")
+chk "o2 report after the grace, no start"        "$(post ingest/inventory "$R2" | tail -1)" 200
+chk "o2 overdue, due time held"                  "$(due_of Nightly)" "overdue 2030-01-01T10:00:00"
+T3=$(otask Nightly 2030-01-01T10:00:05Z 2030-01-02T10:00:00Z k1); R3=$(orep 2030-01-01T11:35:00Z 2030-01-01T11:35:30Z "$T3")
+chk "o3 a start reported"                        "$(post ingest/inventory "$R3" | tail -1)" 200
+chk "o3 ok, on to the next due time"             "$(due_of Nightly)" "ok 2030-01-02T10:00:00"
+T4=$(otask Nightly 2030-01-01T10:00:05Z 2030-01-02T15:00:00Z k2); R4=$(orep 2030-01-02T10:05:00Z 2030-01-02T10:05:30Z "$T4")
+chk "o4 schedule edited around the due time"     "$(post ingest/inventory "$R4" | tail -1)" 200
+chk "o4 the new due time, not the old one held"  "$(due_of Nightly)" "ok 2030-01-02T15:00:00"
+T5=$(otask Nightly 2030-01-01T10:00:05Z 2030-01-03T15:00:00Z k2); R5=$(orep 2030-01-02T14:59:55Z 2030-01-02T15:00:20Z "$T5")
+chk "o5 walk began before the start, read after" "$(post ingest/inventory "$R5" | tail -1)" 200
+chk "o5 due time held through the straddle"      "$(due_of Nightly)" "ok 2030-01-02T15:00:00"
+R6=$(orep 2030-01-02T16:30:00Z 2030-01-02T16:30:30Z "$T5")
+chk "o6 confirmed after the grace"               "$(post ingest/inventory "$R6" | tail -1)" 200
+chk "o6 overdue"                                 "$(due_of Nightly)" "overdue 2030-01-02T15:00:00"
+L=$(task Legacy)
+RL="{\"server\":\"WIN-SMOKE13\",\"agentVersion\":\"0.3.0\",\"sentUtc\":\"2030-01-02T16:31:00Z\",\"historyLogEnabled\":true,\"tasks\":[$L],\"partial\":true}"
+chk "o7 an old agent's report accepted"          "$(post ingest/inventory "$RL" | tail -1)" 200
+chk "o7 it owes nothing"                         "$(due_of Legacy)" "never_run none"
+chk "o7 the other task is left as it was"        "$(due_of Nightly)" "overdue 2030-01-02T15:00:00"
+# A start row that satisfies a held due time must survive retention, or a quiet agent's task would
+# turn overdue again the day its proof was pruned. Dated 2020 so that any retention period prunes
+# around it; partial reports leave Nightly alone.
+TB=$(otask Backup 2019-12-31T10:00:05Z 2020-01-01T10:00:00Z b1); RB1=$(orep 2020-01-01T09:00:00Z 2020-01-01T09:00:30Z "$TB" true)
+chk "o8 a second task, due at 10:00"             "$(post ingest/inventory "$RB1" | tail -1)" 200
+RB2=$(orep 2020-01-01T11:30:00Z 2020-01-01T11:30:30Z "$TB" true)
+chk "o8 report after the grace, no start"        "$(post ingest/inventory "$RB2" | tail -1)" 200
+chk "o8 overdue, due time held"                  "$(due_of Backup)" "overdue 2020-01-01T10:00:00"
+PB='\\Ops\\Backup'; IB=7f3c2a10-aaaa-bbbb-cccc-000000000013
+EVB="{\"server\":\"WIN-SMOKE13\",\"events\":[
+{\"recordId\":1301,\"eventId\":100,\"timeUtc\":\"2020-01-01T10:00:10Z\",\"taskPath\":\"$PB\",\"instanceId\":\"$IB\",\"resultCode\":null,\"actionName\":null,\"userContext\":null},
+{\"recordId\":1302,\"eventId\":102,\"timeUtc\":\"2020-01-01T10:00:40Z\",\"taskPath\":\"$PB\",\"instanceId\":\"$IB\",\"resultCode\":null,\"actionName\":null,\"userContext\":null}]}"
+chk "o9 a late start arrives through the event log" "$(post ingest/events "$EVB" | head -1)" '{"accepted":2}'
+chk "o9 cleared by the run row, no report needed"   "$(due_of Backup)" "ok 2020-01-01T10:00:00"
+
 # --- key roles ---
 INGEST_KEY=${INGEST_KEY:-}; DASHBOARD_KEY=${DASHBOARD_KEY:-}
 if [ -n "$INGEST_KEY" ] && [ -n "$DASHBOARD_KEY" ]; then

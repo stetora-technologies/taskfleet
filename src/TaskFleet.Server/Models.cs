@@ -23,6 +23,9 @@ public sealed class ServerSettings
     /// <summary>An agent silent for longer than this is quiet. Keep it above the agents' inventory interval.</summary>
     public int QuietAfterMinutes { get; set; } = 15;
 
+    /// <summary>Grace after a scheduled start before a task with no start recorded is overdue. 0 turns the check off.</summary>
+    public int OverdueAfterMinutes { get; set; } = 60;
+
     /// <summary>Address of the dashboard as people reach it, for links in alerts. Empty means no links.</summary>
     public string PublicUrl { get; set; } = "";
 
@@ -81,7 +84,8 @@ public sealed record TaskRow(
     int MissedRuns,
     string Health,
     string? LastRunStatus,
-    string? LastRunNote);
+    string? LastRunNote,
+    DateTime? DueUtc);
 
 public sealed record RunRow(
     DateTime StartedUtc,

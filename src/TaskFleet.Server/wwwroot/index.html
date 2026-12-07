@@ -59,6 +59,7 @@
   .b-failing, .b-failed, .b-terminated, .b-timed_out, .b-missed { color: var(--bad); background: var(--bad-bg); }
   .b-ok, .b-success { color: var(--good); background: var(--good-bg); }
   .b-running { color: var(--run); background: var(--run-bg); }
+  .b-overdue { color: var(--warn); background: var(--warn-bg); }
   .b-disabled, .b-never_run, .b-skipped { color: var(--off); background: var(--off-bg); }
   .nowrap { white-space: nowrap; }
   .empty { padding: 34px 20px; text-align: center; color: var(--muted); }
@@ -128,9 +129,9 @@
 <script>
 (() => {
   const REFRESH_MS = 30000;
-  const HEALTH_ORDER = ['failing', 'running', 'never_run', 'ok', 'disabled'];
+  const HEALTH_ORDER = ['failing', 'running', 'overdue', 'never_run', 'ok', 'disabled'];
   const LABELS = {
-    failing: 'Failing', running: 'Running', never_run: 'Never run', ok: 'OK', disabled: 'Disabled',
+    failing: 'Failing', running: 'Running', overdue: 'Overdue', never_run: 'Never run', ok: 'OK', disabled: 'Disabled',
     success: 'Success', failed: 'Failed', terminated: 'Stopped', timed_out: 'Timed out',
     missed: 'Missed', skipped: 'Skipped',
   };
@@ -156,6 +157,12 @@
   // Values like 0x00041301 (running) are scheduler states, not results worth showing in the list.
   const isRealResult = t => t.lastResult && !(t.lastResult >= 0x41300 && t.lastResult <= 0x413FF);
   const local = iso => iso ? new Date(iso).toLocaleString() : '';
+  // Local time in the shape the schedule column uses: 2030-01-01 10:00.
+  const stamp = iso => {
+    if (!iso) return '';
+    const d = new Date(iso), p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
   // null means the agent could not read the definition; an empty string means the task has no trigger.
   const schedule = t => t.triggers == null ? 'Unknown' : (t.triggers || 'No trigger');
   function duration(a, b) {
@@ -231,7 +238,8 @@
       <tr class="task" data-id="${t.id}" tabindex="0">
         <td>${badge(t.health)}</td>
         <td><div class="name">${esc(t.name)}</div><div class="sub">${esc(t.path)}</div>
-            ${t.health === 'failing' && t.lastRunNote ? `<div class="sub">${esc(t.lastRunNote)}</div>` : ''}</td>
+            ${t.health === 'failing' && t.lastRunNote ? `<div class="sub">${esc(t.lastRunNote)}</div>` : ''}
+            ${t.health === 'overdue' ? `<div class="sub">Due ${esc(stamp(t.dueUtc))}, no start recorded</div>` : ''}</td>
         <td class="nowrap">${esc(t.server)}</td>
         <td>${esc(schedule(t))}</td>
         <td class="nowrap">${t.lastRunUtc ? esc(ago(t.lastRunUtc)) : 'Never'}
@@ -269,6 +277,7 @@
         <dt>Author</dt><dd>${esc(d.author ?? '')}</dd>
         <dt>Last run</dt><dd>${t.lastRunUtc ? esc(local(t.lastRunUtc)) + ' (result ' + esc(t.lastResultText) + ')' : 'Never'}</dd>
         <dt>Next run</dt><dd>${esc(local(t.nextRunUtc))}</dd>
+        ${t.health === 'overdue' ? `<dt>Due</dt><dd>${esc(stamp(t.dueUtc))}, no start recorded</dd>` : ''}
         <dt>Missed runs</dt><dd>${t.missedRuns}</dd>
       </dl>
       <h3>Run history</h3>
