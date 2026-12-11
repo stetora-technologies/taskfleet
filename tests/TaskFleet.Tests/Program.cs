@@ -150,6 +150,38 @@ Check("every: hours", ScheduleText.Every(TimeSpan.FromHours(7)), "every 7 h");
 Check("every: mixed", ScheduleText.Every(new TimeSpan(3, 30, 0)), "every 3 h 30 min");
 Check("stamp", ScheduleText.Stamp(new DateTime(2026, 11, 17, 21, 4, 0)), "2026-11-17 21:04");
 Check("clock", ScheduleText.Clock(new DateTime(2026, 11, 17, 14, 37, 0)), "14:37");
+// A repeating clock reads in the reporting machine's current offset. Both offsets here are synthetic.
+{
+    var winter = TimeSpan.FromHours(-8);
+    var today = TimeSpan.FromHours(-7);
+    var wall = new DateTime(2022, 11, 18, 20, 25, 33);
+    var local = DateTime.SpecifyKind(wall, DateTimeKind.Local);
+    Check("boundary: explicit offset parsed in the old local offset",
+        ScheduleText.Clock(ScheduleText.BoundaryTime(local, winter, today)), "21:25");
+    Check("boundary: bare wall clock", ScheduleText.BoundaryTime(wall, winter, today), wall);
+
+    var utc = new DateTime(2030, 1, 1, 2, 10, 0, DateTimeKind.Utc);
+    var evening = ScheduleText.BoundaryTime(utc, winter, today);
+    Check("boundary: Z clock", ScheduleText.Clock(evening), "19:10");
+    Check("boundary: Z stamp crosses into the previous year", ScheduleText.Stamp(evening), "2029-12-31 19:10");
+    Check("describe: until takes the date given", ScheduleText.Describe("Daily at 19:10", null, null, null, evening, true),
+        "Daily at 19:10, until 2029-12-31");
+    var east = TimeSpan.FromMinutes(345);
+    var late = new DateTime(2029, 12, 31, 20, 30, 0, DateTimeKind.Utc);
+    Check("boundary: fractional positive offset crosses into next year",
+        ScheduleText.Stamp(ScheduleText.BoundaryTime(late, winter, east)), "2030-01-01 02:15");
+
+    var monday = new DateTimeOffset(2029, 1, 1, 2, 10, 0, TimeSpan.Zero);
+    Check("calendar: Monday UTC is Sunday locally",
+        ScheduleText.Calendar("Weekly on Mon", "", monday, monday.ToOffset(today).DateTime),
+        "Weekly on Mon at 02:10 UTC (19:10 local, previous day)");
+    var first = new DateTimeOffset(2030, 1, 1, 2, 10, 0, TimeSpan.FromHours(3));
+    Check("calendar: preserve the selected month and day when the local date is in December",
+        ScheduleText.Calendar("Monthly on day 1", " in Jan", first, first.ToOffset(today).DateTime),
+        "Monthly on day 1 at 02:10 UTC+03:00 in Jan (16:10 local, previous day)");
+    Check("calendar: same date takes the local clock", ScheduleText.Calendar("Weekly on Mon", "", monday,
+        monday.ToOffset(east).DateTime), "Weekly on Mon at 07:55");
+}
 Check("describe: repeat",
     ScheduleText.Describe("Once at 1992-05-01 01:00", null, null, TimeSpan.FromDays(1), null, true),
     "Once at 1992-05-01 01:00, then every day");

@@ -52,10 +52,35 @@ public static class ScheduleText
         return "every " + Span(span);
     }
 
+    /// <summary>Projects a synchronized trigger's repeating clock into the offset in effect at inventory time. Bare times are already wall clocks.</summary>
+    public static DateTime BoundaryTime(DateTime value, TimeSpan localOffsetAtBoundary, TimeSpan currentOffset)
+    {
+        if (value.Kind == DateTimeKind.Unspecified) return value;
+        var offset = value.Kind == DateTimeKind.Utc ? TimeSpan.Zero : localOffsetAtBoundary;
+        var wall = DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+        return new DateTimeOffset(wall, offset).ToOffset(currentOffset).DateTime;
+    }
+
     // Fixed formats on purpose: one dashboard shows servers from anywhere.
     public static string Stamp(DateTime at) => at.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
     public static string Clock(DateTime at) => at.ToString("HH:mm", CultureInfo.InvariantCulture);
     public static string Day(DateTime at) => at.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>Keeps calendar selectors with their original clock if the local hour falls on another day.</summary>
+    public static string Calendar(string days, string months, DateTimeOffset source, DateTime local)
+    {
+        var shift = (local.Date - source.Date).Days;
+        if (shift == 0) return $"{days} at {Clock(local)}{months}";
+        var zone = source.Offset == TimeSpan.Zero ? "UTC" : source.ToString("'UTC'zzz", CultureInfo.InvariantCulture);
+        var day = shift switch
+        {
+            -2 => "two days earlier",
+            -1 => "previous day",
+            1 => "next day",
+            _ => "two days later"
+        };
+        return $"{days} at {Clock(source.DateTime)} {zone}{months} ({Clock(local)} local, {day})";
+    }
 
     /// <summary>Joins a trigger's own phrase with its delay, repetition and end date.</summary>
     public static string Describe(string head, TimeSpan? delay, TimeSpan? randomDelay, TimeSpan? repeat, DateTime? until, bool enabled)

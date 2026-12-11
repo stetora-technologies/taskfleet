@@ -110,6 +110,8 @@ public sealed class TaskInventory
         var nextRun = ToUtc(task.NextRunTime);   // read once: the column and, when vouched for, the start owed
         DateTime? nextStart = null;
         TimeSpan? randomDelay = null;
+        Trigger[]? items = null;
+        XElement? schedule = null;
 
         // The definition can be unreadable (newer schema, access denied) while the basic
         // properties still work. Keep what we can get.
@@ -120,21 +122,29 @@ public sealed class TaskInventory
             if (string.IsNullOrWhiteSpace(runAs)) runAs = definition.Principal.GroupId;
             author = definition.RegistrationInfo.Author;
             actions = string.Join("; ", definition.Actions.Select(a => a.ToString()));
-            triggers = string.Join("; ", definition.Triggers.Select(TriggerText.Describe));
+            items = definition.Triggers.ToArray();
             var fullXml = task.Xml;
             if (_options.SendDefinitionXml) xml = fullXml;
-            scheduleKey = ScheduleKey(fullXml);
+            schedule = XDocument.Parse(fullXml).Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Triggers");
+            scheduleKey = ScheduleKey(schedule);
 
             // The next start is vouched for only when it can be trusted. Windows lets a disabled
             // trigger shape NextRunTime, so one disabled trigger means unknown; logon, boot and
             // event triggers owe no start at all.
-            var timed = definition.Triggers.Where(TriggerText.HasRandomDelay).ToList();
+            var timed = items.Where(TriggerText.HasRandomDelay).ToList();
             randomDelay = timed.Count == 0 ? TimeSpan.Zero : timed.Max(t => ((ITriggerDelay)t).Delay);
-            if (timed.Count > 0 && definition.Triggers.All(t => t.Enabled)) nextStart = nextRun;
+            if (timed.Count > 0 && items.All(t => t.Enabled)) nextStart = nextRun;
         }
         catch (Exception ex)
         {
             _log.LogDebug(ex, "Could not read the definition of {Path}", path);
+        }
+
+        if (items is not null)
+        {
+            var offset = DateTimeOffset.Now.Offset;
+            var starts = schedule?.Elements().Select(e => (string?)e.Element(e.Name.Namespace + "StartBoundary")).ToArray();
+            triggers = string.Join("; ", items.Select((t, i) => TriggerText.Describe(t, offset, starts?.ElementAtOrDefault(i))));
         }
 
         return new TaskSnapshot(
@@ -159,9 +169,8 @@ public sealed class TaskInventory
     // The Triggers element carries start and end boundaries, repetition, delays and each trigger's
     // enabled flag, so its hash changes when the schedule does and not otherwise. The trigger text
     // cannot tell today's "Daily at 10:00" from tomorrow's.
-    private static string ScheduleKey(string xml)
+    private static string ScheduleKey(XElement? triggers)
     {
-        var triggers = XDocument.Parse(xml).Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Triggers");
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(triggers?.ToString(SaveOptions.DisableFormatting) ?? ""));
         return Convert.ToHexString(bytes)[..16];
     }
